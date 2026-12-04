@@ -17,8 +17,8 @@ import uuid
 
 from app_logging import logger, log_path, redact
 
-from comic_core import (clear_work_folders, remove_completed_series, duplicate_stems, export_chapter, image_files,
-                        load_json, save_json, translation_status, translations_complete)
+from comic_core import (chapter_export_verified, clear_work_folders, remove_completed_series, duplicate_stems,
+                        export_chapter, image_files, load_json, save_json, translation_status, translations_complete)
 from ui_language import tr
 from queue_errors import error_info
 from queue_stats import merge_snapshots, model_usage
@@ -184,6 +184,19 @@ class Job:
                 or not 1 <= self.start_page <= end <= len(images)):
             raise ValueError(tr("翻譯頁數必須介於 1 至 {0}，且起始頁不可大於結束頁").format(len(images)))
         return images[self.start_page - 1:end]
+
+
+def action_for(path, komga_root):
+    """Export chapters that already have a full result or a verified export; translate the rest."""
+    if translation_status(path)[0] == tr("可匯出"):
+        return "export"
+    if str(komga_root).strip():
+        try:
+            chapter_export_verified(path, komga_root, load_json(Path(komga_root) / ".comic-sorting-state.json", {}))
+            return "export"
+        except (OSError, ValueError):
+            pass
+    return "translate"
 
 
 def translator_command(installation, config, python_path="", chapter=None, page_manifest=None):
@@ -645,13 +658,19 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             raise ValueError(tr("匯出與漫畫路徑不可互相包含"))
         state_file = target / ".comic-sorting-state.json"
         state = load_json(state_file, {}, strict=True)
-        emit(("stage", "匯出", 0))
-        export_action, archive = export_chapter(path.parent, path, target, state, skip,
-                                                progress=export_progress, webp=settings.get("export_webp", False))
-        save_json(state_file, state)
-        result_path = archive
-        logger.info("[%s] export_%s output=%s", job_id, export_action, archive)
-        emit(("stage", "匯出", 100))
+        if action == "export" and translation_status(path)[0] != tr("可匯出"):
+            # Result was cleaned after an earlier export: nothing to rebuild or upload.
+            chapter_export_verified(path, target, state)
+            completion_note = tr("已匯出過，略過匯出")
+            result_path = None
+        else:
+            emit(("stage", "匯出", 0))
+            export_action, archive = export_chapter(path.parent, path, target, state, skip,
+                                                    progress=export_progress, webp=settings.get("export_webp", False))
+            save_json(state_file, state)
+            result_path = archive
+            logger.info("[%s] export_%s output=%s", job_id, export_action, archive)
+            emit(("stage", "匯出", 100))
     if stop.is_set():
         raise RuntimeError(tr("已停止，未執行後續清理"))
     gcs = settings.get("gcs_upload") if result_path is not None and str(result_path).endswith(".cbz") else None

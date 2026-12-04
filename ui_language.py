@@ -859,4 +859,13 @@ TRANSLATIONS.update({
     '翻譯已完成，略過前處理': {'en': 'Already translated; preprocessing skipped', 'ja': '翻訳済みのため前処理をスキップしました'},
     '翻譯已完成，從匯出繼續': {'en': 'Already translated; continued from export', 'ja': '翻訳済みのため出力から再開しました'},
     '重新翻譯': {'en': 'Translate again', 'ja': '再翻訳'},
+    '處理步驟': {'en': 'Steps', 'ja': '処理ステップ'},
+    '在左側漫畫庫選取章節；綠色為已翻譯，只會匯出、不會重翻': {'en': 'Select chapters in the library; green ones are translated and will only be exported', 'ja': 'ライブラリで章を選択します。緑は翻訳済みで、出力のみ行います'},
+    '匯出 CBZ': {'en': 'Export CBZ', 'ja': 'CBZ 出力'},
+    '轉成 WebP': {'en': 'WebP', 'ja': 'WebP 変換'},
+    '上傳 GCS': {'en': 'Upload to GCS', 'ja': 'GCS アップロード'},
+    '清理快取': {'en': 'Clean caches', 'ja': 'キャッシュ削除'},
+    '連同 result': {'en': 'Include result', 'ja': 'result も削除'},
+    '整部完成後移除作品': {'en': 'Remove finished series', 'ja': '完結後に作品を削除'},
+    '已匯出過，略過匯出': {'en': 'Already exported; export skipped', 'ja': '出力済みのため出力をスキップしました'},
 })

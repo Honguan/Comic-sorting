@@ -555,7 +555,6 @@ class ComicSortingTests(unittest.TestCase):
         app.scan_data = None
         app.selection_text = mock.Mock()
         app.folder_details = mock.Mock()
-        app.start_entry, app.end_entry = Entry(), Entry()
         app.aggregate_start_entry, app.aggregate_end_entry = Entry(), Entry()
         app.current_series = mock.Mock()
         app.series_groups = {series: chapters}
@@ -566,12 +565,12 @@ class ComicSortingTests(unittest.TestCase):
                                            "get_children": lambda self, item: ("1", "2", "3")})()
         app.folder_tree.item = lambda *_: ()
         app.on_tree_select()
-        self.assertEqual((app.start_entry.value, app.end_entry.value), ("1", "3"))
+        self.assertEqual((app.aggregate_start_entry.value, app.aggregate_end_entry.value), ("1", "3"))
 
         app.folder_tree = type("Tree", (), {"selection": lambda self: ("2",)})()
         app.folder_tree.item = lambda *_: ()
         app.on_tree_select()
-        self.assertEqual((app.start_entry.value, app.end_entry.value), ("2", "2"))
+        self.assertEqual((app.aggregate_start_entry.value, app.aggregate_end_entry.value), ("2", "2"))
 
     def test_tree_numbers_series_by_time_and_chapters_by_number(self):
         import tkinter as tk
@@ -600,9 +599,7 @@ class ComicSortingTests(unittest.TestCase):
             app.selection_text = mock.Mock()
             app.current_series = mock.Mock()
             app.folder_details = mock.Mock()
-            app.start_entry, app.end_entry = mock.Mock(), mock.Mock()
             app.aggregate_start_entry, app.aggregate_end_entry = mock.Mock(), mock.Mock()
-            app.manga_choice = mock.Mock()
             app.tree_items = {}
             app.search_text = type("Value", (), {"get": lambda self: ""})()
             app.applied_query, app.expanded_series = "", set()

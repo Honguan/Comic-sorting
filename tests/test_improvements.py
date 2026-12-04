@@ -406,8 +406,8 @@ class UIImprovementsTests(unittest.TestCase):
         children = self.app.folder_tree.get_children(parent)
         self.app.folder_tree.selection_set(children[0], children[2])
         self.app.on_tree_select()
-        self.assertEqual(str(self.app.start_entry.cget("state")), "disabled")
-        self.assertEqual(str(self.app.end_entry.cget("state")), "disabled")
+        self.assertEqual(str(self.app.aggregate_start_entry.cget("state")), "disabled")
+        self.assertEqual(str(self.app.aggregate_end_entry.cget("state")), "disabled")
         with mock.patch.object(comic.messagebox, "askyesno", return_value=True), \
                 mock.patch.object(comic.messagebox, "showwarning") as warning, \
                 mock.patch.object(comic.threading, "Thread") as thread:
@@ -452,7 +452,7 @@ class UIImprovementsTests(unittest.TestCase):
                                              app.translation_queue.stop_button,
                                              app.translation_queue.total,
                                              app.translation_queue.view_button,
-                                             app.add_range_button, app.add_selected_button)),
+                                             app.enqueue_button, *app.translation_queue.step_buttons.values())),
                             (app.export_tab, (app.export_selected_button, app.export_all_button, app.cleanup_button)),
                             (app.settings_tab, (app.translation_queue.controls[0],))):
                         app.work_tabs.select(tab)

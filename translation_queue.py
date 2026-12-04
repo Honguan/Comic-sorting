@@ -26,6 +26,7 @@ from ntfy_notifications import NtfyNotifications
 from queue_start_dialog import QueueStartDialog
 from queue_schedule import QueueSchedule
 from queue_phases import MODES, READY, MARKER, prepared, invalidate_translated
+from queue_worker import action_for
 
 
 ACTIONS = {"translate": "翻譯", "export": "匯出", "cleanup": "清理"}
@@ -69,7 +70,6 @@ class TranslationQueue:
         self.installation = tk.StringVar(value=settings.get("bt_path", default))
         self.config = tk.StringVar(value=settings.get("bt_config", str(Path(default) / "config" / "config.json") if default else ""))
         self.python = tk.StringVar(value=settings.get("bt_python", ""))
-        self.action = tk.StringVar(value=tr("翻譯"))
         self.workflow = tk.StringVar(value=tr(MODES.get(settings.get("bt_workflow"), MODES["normal"])))
         self.export = tk.BooleanVar(value=settings.get("bt_export", False))
         self.cleanup = tk.BooleanVar(value=settings.get("bt_cleanup", False) and self.export.get())
@@ -113,9 +113,23 @@ class TranslationQueue:
         box.pack(fill="both", expand=True)
         app.build_enqueue_panel(box)
         row = app.enqueue_header
-        self.action_choice = ttk.Combobox(app.enqueue_actions, textvariable=self.action,
-            values=tuple(tr(value) for value in ACTIONS.values()), state="readonly", width=8)
-        self.action_choice.pack(side="left", fill="x", expand=True, padx=px(0, 8))
+        # Visible step switches: what happens after a chapter is translated.
+        self.step_buttons = {}
+        for key, text, variable in (("export", "匯出 CBZ", self.export), ("webp", "轉成 WebP", app.export_webp),
+                                    ("upload", "上傳 GCS", app.gcs_upload.auto), ("cleanup", "清理快取", self.cleanup),
+                                    ("cleanup_result", "連同 result", self.cleanup_result),
+                                    ("remove_series", "整部完成後移除作品", self.remove_series)):
+            button = ttk.Checkbutton(app.enqueue_steps, text=tr(text), variable=variable,
+                                     command=self.output_options_changed)
+            button.grid(row=len(self.step_buttons) // 3, column=len(self.step_buttons) % 3, sticky="w", padx=px(0, 12))
+            self.step_buttons[key] = button
+
+        def reflow_steps(event):
+            widest = max(button.winfo_reqwidth() for button in self.step_buttons.values()) + px(12)
+            columns = max(1, min(3, event.width // widest))
+            for index, button in enumerate(self.step_buttons.values()):
+                button.grid_configure(row=index // columns, column=index % columns)
+        app.enqueue_steps.bind("<Configure>", reflow_steps)
         # Menu-only commands; update_controls fills action_states and menus read it when opened.
         self.actions = {"翻譯頁數": self.edit_page_range}
         self.action_states = {}
@@ -124,23 +138,15 @@ class TranslationQueue:
         options.pack(side="right")
         options_menu = tk.Menu(options, tearoff=False)
         self.action_entry(options_menu, "翻譯頁數")
-        def sync_options():
-            self.sync_menu(options_menu)
-            for entry, enabled in ((2, self.export), (3, self.cleanup), (4, self.export)):
-                options_menu.entryconfigure(entry, state="normal" if enabled.get() else "disabled")
-        options_menu.configure(postcommand=sync_options)
-        for text, variable in (("翻譯成功後匯出 CBZ", self.export),
-                               ("匯出驗證後清理快取", self.cleanup),
-                               ("清理時一併刪除 result", self.cleanup_result),
-                               ("整部作品匯出後移除作品資料夾", self.remove_series),
-                               ("完成後開啟資料夾", self.open_after_completion)):
-            options_menu.add_checkbutton(label=tr(text), variable=variable, command=self.output_options_changed)
+        options_menu.configure(postcommand=lambda: self.sync_menu(options_menu))
+        options_menu.add_checkbutton(label=tr("完成後開啟資料夾"), variable=self.open_after_completion,
+                                     command=self.output_options_changed)
         options_menu.add_separator()
         options_menu.add_command(label=tr("加入指定路徑"), command=self.add_directory)
         options_menu.add_command(label=tr("章節整合"), command=app.open_aggregate)
         options.configure(menu=options_menu)
         self.options_menu = options_menu
-        self.controls.extend((options, app.add_range_button, app.add_selected_button, app.aggregate_translate_button))
+        self.controls.extend((options, app.aggregate_translate_button))
 
         footer = ttk.Frame(box)
         footer.pack(side="bottom", fill="x")
@@ -565,7 +571,16 @@ class TranslationQueue:
             self.remove_series.set(False)
         if not self.cleanup.get():
             self.cleanup_result.set(False)
+        self.sync_steps(self.running or self.app.manga_busy)
         self.app.save_settings()
+
+    def sync_steps(self, busy):
+        """Steps after export only apply when exporting; result removal is part of cleanup."""
+        needs = {"webp": self.export, "upload": self.export, "cleanup": self.export,
+                 "remove_series": self.export, "cleanup_result": self.cleanup}
+        for key, button in self.step_buttons.items():
+            enabled = not busy and (key not in needs or needs[key].get())
+            button.configure(state="normal" if enabled else "disabled")
 
     def workflow_changed(self):
         self.update_controls()
@@ -662,9 +677,6 @@ class TranslationQueue:
             return
         self._queue_width = width
         app = self.app
-        wrapped = width < app.enqueue_range.winfo_reqwidth() + app.enqueue_actions.winfo_reqwidth() + px(8)
-        app.enqueue_actions.grid_configure(row=1 if wrapped else 0, column=0 if wrapped else 1,
-                                          columnspan=2 if wrapped else 1, pady=px(4, 0) if wrapped else 0)
         wrapped = width < sum(button.winfo_reqwidth() for button in self.footer_buttons) + px(24)
         positions = ((0, 0), (1, 0), (1, 1), (1, 2)) if wrapped else tuple((0, i) for i in range(4))
         for button, (row, column) in zip(self.footer_buttons, positions):
@@ -743,11 +755,9 @@ class TranslationQueue:
         busy = self.running or self.app.manga_busy
         for control in self.controls:
             control.configure(state="disabled" if busy else "normal")
-        self.action_choice.configure(state="disabled" if busy else "readonly")
-        self.app.manga_choice.configure(state="disabled" if busy else "readonly")
+        self.sync_steps(busy)
         selection = self.app.folder_tree.selection()
-        for button in (self.app.add_range_button, self.app.add_selected_button,
-                       self.app.aggregate_button, self.app.aggregate_translate_button):
+        for button in (self.app.enqueue_button, self.app.aggregate_button, self.app.aggregate_translate_button):
             button.configure(state="normal" if not busy and selection else "disabled")
         # Library exports and cleanup also write the Komga state file the queue is updating.
         for button in (self.app.export_selected_button, self.app.export_all_button, self.app.cleanup_button):
@@ -1003,20 +1013,20 @@ class TranslationQueue:
     def add_paths(self, paths, action=None):
         if self.running or self.app.manga_busy:
             return
-        action = action or next(code for code, label in ACTIONS.items() if tr(label) == self.action.get())
-        if action not in ACTIONS:
+        if action is not None and action not in ACTIONS:
             raise ValueError(action)
         affected = []
         for path in paths:
             path = Path(path).resolve()
+            job_action = action_for(path, self.app.komga_path.get()) if action is None else action
             self.count_generation += 1
             self.count_cache = {key: value for key, value in self.count_cache.items() if key[0] != path}
-            existing = next((job for job in self.jobs if job.path == path and job.action == action), None)
+            existing = next((job for job in self.jobs if job.path == path and job.action == job_action), None)
             if existing:
                 self.recount.add(path)
                 existing.status, existing.error = "pending", ""
             else:
-                existing = Job(path, action)
+                existing = Job(path, job_action)
                 self.jobs.append(existing)
             affected.append(str(id(existing)))
         self.render()
@@ -1037,31 +1047,6 @@ class TranslationQueue:
             messagebox.showinfo(tr("主佇列"), tr("請先選擇父系列或章節"))
             return
         self.add_paths(paths)
-
-    def add_number_range(self):
-        if self.running or self.app.manga_busy or not self.app.source_is_current():
-            return
-        selected = self.app.selected_tree_item()
-        if not selected:
-            messagebox.showinfo(tr("主佇列"), tr("請先選擇父系列或章節"))
-            return
-        series = {path if kind == "series" else path.parent
-                  for kind, path in (self.app.tree_items[item] for item in self.app.folder_tree.selection())}
-        if len(series) != 1 or self.app.has_explicit_chapter_selection():
-            # A range only applies to one manga; otherwise the selection itself is the request.
-            self.add_paths(self.app.selected_chapters())
-            return
-        chapters = selected[2]
-        try:
-            start = int(self.app.start_entry.get().strip())
-            end = int(self.app.end_entry.get().strip() or len(chapters))
-        except ValueError:
-            messagebox.showwarning(tr("警告"), tr("請輸入有效的起始和結束編號"))
-            return
-        if not 1 <= start <= end <= len(chapters):
-            messagebox.showwarning(tr("警告"), tr("請確保編號範圍有效"))
-            return
-        self.add_paths([item[0] for item in chapters[start - 1:end]])
 
     def add_directory(self):
         path = filedialog.askdirectory()

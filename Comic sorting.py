@@ -180,6 +180,7 @@ class FileAggregatorApp:
         self.folder_details = tk.StringVar()
         _details, self.folder_details_label = details_text(list_frame, self.folder_details,
                                                            row=2, column=0, columnspan=2, sticky="ew", pady=px(6, 0))
+        self.folder_tree.tag_configure("translated", foreground="#166534")  # translated: adding it only exports
         self.folder_tree.bind("<Configure>", self.fit_folder_columns)
         self.folder_tree.bind("<<TreeviewSelect>>", self.on_tree_select)
         self.folder_tree.bind("<Double-1>", self.add_chapter_to_queue)
@@ -205,9 +206,6 @@ class FileAggregatorApp:
         self.scan_status_label.pack(side="left", fill="x", expand=True)
         self.scan_status_label.bind("<Configure>", lambda event: self.scan_status_label.configure(wraplength=event.width)
                                     if event.width > 100 and self.translation_queue.sash_after is None else None)
-        self.add_selected_button = ttk.Button(manga_footer, text=tr("加入選取"),
-                                             command=lambda: self.translation_queue.add_selected())
-        self.add_selected_button.pack(fill="x", pady=px(4, 0))
         ttk.Label(manga_footer, textvariable=self.selection_text, style="Muted.TLabel").pack(anchor="w", pady=px(4, 0))
 
 
@@ -216,54 +214,23 @@ class FileAggregatorApp:
         panel.pack(fill="x", pady=px(0, 8))
         self.enqueue_header = ttk.Frame(panel)
         self.enqueue_header.pack(fill="x", pady=px(0, 4))
-        ttk.Label(self.enqueue_header, text=tr("加入漫畫與章節"), style="TLabelframe.Label").pack(side="left")
-        manga_row = ttk.Frame(panel)
-        manga_row.pack(fill="x", pady=px(0, 4))
-        ttk.Label(manga_row, text=tr("漫畫")).pack(side="left", padx=px(0, 8))
-        self.manga_choice = ttk.Combobox(manga_row, textvariable=self.current_series, state="readonly", width=8)
-        self.manga_choice.pack(side="left", fill="x", expand=True)
-        self.manga_choice.bind("<<ComboboxSelected>>", self.choose_series)
-        range_row = ttk.Frame(panel)
-        range_row.pack(fill="x")
-        range_row.columnconfigure(1, weight=1)
-        self.enqueue_range = ttk.Frame(range_row)
-        self.enqueue_range.grid(row=0, column=0, sticky="w", padx=px(0, 8))
-        ttk.Label(self.enqueue_range, text=tr("章節序號")).pack(side="left", padx=px(0, 8))
-        self.start_entry = ttk.Entry(self.enqueue_range, textvariable=self.range_start, width=5)
-        self.start_entry.pack(side="left")
-        ttk.Label(self.enqueue_range, text="–").pack(side="left", padx=px(4))
-        self.end_entry = ttk.Entry(self.enqueue_range, textvariable=self.range_end, width=5)
-        self.end_entry.pack(side="left")
-        self.enqueue_actions = ttk.Frame(range_row)
-        self.enqueue_actions.grid(row=0, column=1, sticky="ew")
-        self.add_range_button = ttk.Button(self.enqueue_actions, text=tr("加入佇列"), style="Accent.TButton",
-                                          command=lambda: self.translation_queue.add_number_range())
-        self.add_range_button.pack(side="right")
-        def add_range(_event=None):
-            self.add_range_button.invoke()
-            return "break"
-        for entry in (self.start_entry, self.end_entry):
-            entry.bind("<Return>", add_range)
-        ttk.Label(panel, text=tr("從 1 起算；結束留白到最後"), style="Muted.TLabel").pack(anchor="w", pady=px(2, 0))
+        ttk.Label(self.enqueue_header, text=tr("處理步驟"), style="TLabelframe.Label").pack(side="left")
+        self.enqueue_steps = ttk.Frame(panel)  # TranslationQueue adds the step switches.
+        self.enqueue_steps.pack(fill="x")
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x", pady=px(4, 0))
+        self.enqueue_button = ttk.Button(actions, text=tr("加入佇列"), style="Accent.TButton",
+                                         command=lambda: self.translation_queue.add_selected())
+        self.enqueue_button.pack(side="right", padx=px(8, 0))
+        hint = ttk.Label(actions, text=tr("在左側漫畫庫選取章節；綠色為已翻譯，只會匯出、不會重翻"),
+                         style="Muted.TLabel", width=1, wraplength=px(300))
+        hint.pack(side="left", fill="x", expand=True)
+        hint.bind("<Configure>", lambda event: hint.configure(wraplength=event.width) if event.width > 100 else None)
 
 
     def series_name(self, series):
         base = self.scan_data[0] if self.scan_data else None
         return str(series.relative_to(base)) if base and series != base else series.name
-
-    def choose_series(self, _event=None):
-        series = self.series_choices.get(self.current_series.get())
-        if series is None or self.manga_busy or self.translation_queue.running:
-            return
-        if self.search_text.get() or self.search_after is not None:
-            self.search_text.set("")
-            self.apply_filter()
-        parent = next(item for item in self.folder_tree.get_children()
-                      if self.tree_items[item] == ("series", series))
-        self.folder_tree.selection_set(parent)
-        self.folder_tree.see(parent)
-        self.on_tree_select()
-        self.work_tabs.select(self.queue_tab)
 
     def open_aggregate(self):
         self.aggregate_window.deiconify()
@@ -503,7 +470,7 @@ class FileAggregatorApp:
         self.manga_busy = busy
         state = "disabled" if busy else "normal"
         for widget in (self.path_entry, self.browse_button, self.rescan_button,
-                       self.start_entry, self.end_entry, self.aggregate_button,
+                       self.aggregate_button,
                        self.aggregate_start_entry, self.aggregate_end_entry, self.aggregate_translate_button,
                        self.remove_sources_checkbox, self.keep_last_source_checkbox,
                        self.komga_entry, self.browse_komga_button,
@@ -518,8 +485,7 @@ class FileAggregatorApp:
                 entry.configure(state="disabled")
 
     def range_entries(self):
-        # The merge window shares the range variables, so both ignore them together.
-        return self.start_entry, self.end_entry, self.aggregate_start_entry, self.aggregate_end_entry
+        return self.aggregate_start_entry, self.aggregate_end_entry
 
     def show_scan_progress(self, mode):
         self.scan_progress.configure(mode=mode, value=0)
@@ -604,7 +570,6 @@ class FileAggregatorApp:
          self.chapter_sizes, self.ready_chapters, details, self.chapter_page_counts) = data
         existing_items = self.folder_tree.get_children()
         self.series_choices = {self.series_name(series): series for series in self.sorted_series(base)}
-        self.manga_choice.configure(values=tuple(self.series_choices))
         if existing_items:
             self.folder_tree.delete(*existing_items)
         self.tree_items = {}
@@ -660,6 +625,7 @@ class FileAggregatorApp:
             chapter = Path(path)
             kind = folder_kind(name)
             item = self.folder_tree.insert(parent, 'end', text=f'{index}. {name}',
+                tags=("translated",) if chapter in self.ready_chapters else (),
                 values=(tr(FOLDER_KINDS[kind]), details[chapter], format_size(self.chapter_sizes[chapter]),
                         datetime.fromtimestamp(self.chapter_updates[chapter]).strftime('%Y-%m-%d %H:%M:%S'),
                         f'{self.chapter_page_counts[chapter]:,}'))
@@ -840,14 +806,14 @@ class FileAggregatorApp:
             entry.configure(state="normal")
         selected = self.selected_tree_item()
         if not selected:
-            for entry in (self.start_entry, self.end_entry):
+            for entry in self.range_entries():
                 entry.delete(0, tk.END)
             return
         kind, path, chapters = selected
         selected_paths = set(paths)
         selected_indices = [index for index, item in enumerate(chapters, 1) if Path(item[0]) in selected_paths]
         start, end = min(selected_indices), max(selected_indices)
-        for entry, value in ((self.start_entry, start), (self.end_entry, end)):
+        for entry, value in zip(self.range_entries(), (start, end)):
             entry.delete(0, tk.END)
             entry.insert(0, str(value))
         if self.has_explicit_chapter_selection():
@@ -872,7 +838,7 @@ class FileAggregatorApp:
             chapters = [item for item in chapters if Path(item[0]) in paths]
             start_idx, end_idx = 0, len(chapters) - 1
         else:
-            start, end = self.start_entry.get(), self.end_entry.get()
+            start, end = self.aggregate_start_entry.get(), self.aggregate_end_entry.get()
             if not start.isdigit() or not end.isdigit():
                 messagebox.showwarning(tr("警告"), tr("請輸入有效的起始和結束編號"))
                 return
