@@ -343,6 +343,9 @@ def remove_completed_series(series, komga_root, root):
             continue
         _check_cleanup_path(folder, series.resolve())
         if image_files(folder) or any(child.is_dir() and child.name.casefold() == "result" for child in folder.iterdir()):
+            if chapter_number(folder.name) is None:
+                # The library never lists it as a chapter, so it can never be exported: say so plainly.
+                raise ValueError(tr("{0} 不是章節資料夾（名稱沒有數字），保留作品").format(folder.name))
             chapters.append(folder)
     if not chapters:
         raise ValueError(tr("作品資料夾內沒有章節，保留作品"))

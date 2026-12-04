@@ -1,12 +1,15 @@
 import os
+import queue
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from comic_core import clear_work_folders, export_chapter, load_json, remove_completed_series, save_json
 from queue_worker import Job, run_jobs
+from test_comic_sorting import comic
 
 
 class SeriesCleanupTests(unittest.TestCase):
@@ -107,6 +110,24 @@ class SeriesCleanupTests(unittest.TestCase):
         self.assertIn(('status', 0, 'done', ''), events)
         self.assertEqual(self.recycled, [])
         self.assertTrue(self.mangas.is_dir())
+
+    def test_library_cleanup_button_recycles_only_finished_series(self):
+        for chapter in self.chapters:
+            self.export(chapter)
+        other = self.mangas / 'Other' / 'Chapter 1'
+        other.mkdir(parents=True)
+        (other / '1.png').write_bytes(b'untranslated')
+        extra = self.mangas / 'Third' / 'Extra'
+        extra.mkdir(parents=True)
+        (extra / 'cover.png').write_bytes(b'cover')
+        app = SimpleNamespace(events=queue.Queue())
+        comic.FileAggregatorApp.cleanup_worker(app, self.mangas, self.output, False, True)
+        _, (_folders, removed, errors), series_removed, series_kept = app.events.get_nowait()
+        self.assertEqual((series_removed, series_kept, errors), (1, 2, []))
+        self.assertEqual(self.recycled, ['Series'])
+        self.assertTrue(other.is_dir() and extra.is_dir())
+        with self.assertRaisesRegex(ValueError, 'Extra'):
+            remove_completed_series(extra.parent, self.output, self.mangas)
 
 
 if __name__ == '__main__':

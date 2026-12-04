@@ -64,18 +64,24 @@ def install_usage(chat, format_usage):
     print('COMIC_SORTING_USAGE_READY', flush=True)
 
 
+def select_pages(window, shared, pages, kwargs):
+    """Refuse missing pages, reset every native total, and pass the selection to the pipeline."""
+    missing = set(pages).difference(window.imgtrans_proj.pages)
+    if not pages or missing:
+        print('[ERROR] module_manager:bridge:0 - Image translation pipeline stopped: selected pages missing', flush=True)
+        raise ValueError(f"Selected pages are missing from the project: {sorted(missing)}")
+    for bar in shared.pbar.values():
+        bar.reset(total=len(pages))
+    kwargs["pages_to_process"] = pages
+
+
 def install_page_selection(window_class, shared, pages):
     original = window_class.on_run_imgtrans
     if "pages_to_process" not in inspect.signature(original).parameters:
         raise RuntimeError("This BallonsTranslator version does not support selected pages; update BallonsTranslator.")
 
     def run_selected(window, *args, **kwargs):
-        missing = set(pages).difference(window.imgtrans_proj.pages)
-        if not pages or missing:
-            raise ValueError(f"Selected pages are missing from the project: {sorted(missing)}")
-        for bar in shared.pbar.values():
-            bar.reset(total=len(pages))
-        kwargs["pages_to_process"] = pages
+        select_pages(window, shared, pages, kwargs)
         return original(window, *args, **kwargs)
 
     window_class.on_run_imgtrans = run_selected
@@ -108,13 +114,7 @@ def install_session(window_class, shared, request):
             if "pages_to_process" not in inspect.signature(original_run).parameters:
                 print('[ERROR] module_manager:bridge:0 - Image translation pipeline stopped: selected pages unsupported', flush=True)
                 raise RuntimeError("This BallonsTranslator version does not support selected pages.")
-            missing = set(pages).difference(window.imgtrans_proj.pages)
-            if not pages or missing:
-                print('[ERROR] module_manager:bridge:0 - Image translation pipeline stopped: selected pages missing', flush=True)
-                raise ValueError(f"Selected pages are missing from the project: {sorted(missing)}")
-            for bar in shared.pbar.values():
-                bar.reset(total=len(pages))
-            kwargs['pages_to_process'] = pages
+            select_pages(window, shared, pages, kwargs)
         return original_run(window, *args, **kwargs)
 
     def next_dir(window):
