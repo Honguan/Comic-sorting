@@ -839,4 +839,13 @@ TRANSLATIONS.update({
     '試跑完成：會上傳 {0}、已相同 {1}；紀錄：{2}': {'en': 'Dry run done: {0} to upload, {1} identical. Log: {2}', 'ja': 'ドライラン完了: アップロード予定 {0}、同一 {1}。ログ: {2}'},
     '上傳完成：上傳 {0}、已相同 {1}、刪除 {2}、失敗 {3}；紀錄：{4}': {'en': 'Upload done: {0} uploaded, {1} identical, {2} deleted, {3} failed. Log: {4}', 'ja': 'アップロード完了: アップロード {0}、同一 {1}、削除 {2}、失敗 {3}。ログ: {4}'},
     '上傳中止：{0}；紀錄：{1}': {'en': 'Upload aborted: {0}. Log: {1}', 'ja': 'アップロード中止: {0}。ログ: {1}'},
+    '清理時一併刪除 result': {'en': 'Also delete result when cleaning', 'ja': 'クリーンアップ時に result も削除'},
+    '整部作品匯出後移除作品資料夾': {'en': 'Remove the series folder once fully exported', 'ja': '全章出力後に作品フォルダーを削除'},
+    '也會清除 result（已翻譯圖片），只保留 CBZ。': {'en': 'result (translated images) will also be cleared; only the CBZ is kept.', 'ja': 'result（翻訳済み画像）も削除し、CBZ のみ残します。'},
+    '作品內所有章節都匯出驗證後，整個作品資料夾會移至資源回收筒。': {'en': 'Once every chapter of a series is exported and verified, the whole series folder is moved to the Recycle Bin.', 'ja': '作品の全章が出力・検証済みになると、作品フォルダー全体をごみ箱へ移動します。'},
+    '整部作品已完成匯出，作品資料夾已移至資源回收筒': {'en': 'The whole series is exported; its folder was moved to the Recycle Bin.', 'ja': '作品の全章を出力済みのため、作品フォルダーをごみ箱へ移動しました。'},
+    '已將 {0} 部完成的作品移至資源回收筒': {'en': 'Moved {0} completed series to the Recycle Bin', 'ja': '完了した {0} 作品をごみ箱へ移動しました'},
+    '作品資料夾內有不屬於章節的圖片，保留作品': {'en': 'The series folder has images outside any chapter; series kept.', 'ja': '作品フォルダーに章に属さない画像があるため、作品を保持しました。'},
+    '作品資料夾內沒有章節，保留作品': {'en': 'The series folder has no chapters; series kept.', 'ja': '作品フォルダーに章がないため、作品を保持しました。'},
+    '{0} 尚未完成匯出驗證，保留作品：{1}': {'en': '{0} has no verified export yet; series kept: {1}', 'ja': '{0} は出力検証が未完了のため、作品を保持しました: {1}'},
 })

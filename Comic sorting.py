@@ -20,7 +20,7 @@ from ui_interactions import LibraryTree, bind_search_shortcuts, bind_table_short
 from comic_core import (
     IMAGE_EXTENSIONS, FOLDER_KINDS, chapter_number, folder_kind, image_files, translation_status,
     natural_sort_key, updated_at, folder_size, format_size, summarize_names,
-    clear_work_folders, remove_aggregated_folders, delete_manga_folder, source_fingerprint,
+    clear_work_folders, remove_aggregated_folders, delete_manga_folder, source_fingerprint, remove_completed_series,
     output_path_for, validate_cbz, create_cbz, load_json, save_json, export_chapter,
     aggregate_output, is_link_or_junction,
     get_folders_with_numbers, scan_folder_data, aggregate_folders,
@@ -1086,21 +1086,32 @@ class FileAggregatorApp:
             return
         if not messagebox.askyesno(
                 tr("確認清理"),
-                tr("只清理已完整匯出且 CBZ 驗證通過的 mask / inpainted。\n未匯出、檔案已變更或驗證失敗的章節會保留。\n清理無法復原，確定繼續？") + "\n\n" + str(root.resolve()), parent=self.root):
+                tr("只清理已完整匯出且 CBZ 驗證通過的 mask / inpainted。\n未匯出、檔案已變更或驗證失敗的章節會保留。\n清理無法復原，確定繼續？")
+                + self.translation_queue.extra_cleanup_text() + "\n\n" + str(root.resolve()), parent=self.root):
             return
         self.set_manga_busy(True)
         self.show_export_progress("indeterminate")
         self.progress.start(12)
         self.status_text.set(tr("正在清理 mask / inpainted…"))
-        threading.Thread(target=self.cleanup_worker, args=(root, output), daemon=True).start()
+        threading.Thread(target=self.cleanup_worker, args=(
+            root, output, self.translation_queue.cleanup_result.get(), self.translation_queue.remove_series.get()),
+            daemon=True).start()
         self.root.after(50, self.poll_events)
 
-    def cleanup_worker(self, root, output):
+    def cleanup_worker(self, root, output, include_result=False, remove_series=False):
         try:
-            logger.info("cleanup_start path=%s", root)
-            result = clear_work_folders(root, output)
-            logger.info("cleanup_end path=%s result=%s", root, result)
-            self.events.put(("cleanup_done", result))
+            logger.info("cleanup_start path=%s result=%s series=%s", root, include_result, remove_series)
+            folders, removed, errors = clear_work_folders(root, output, include_result)
+            series_removed = 0
+            for series in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) if remove_series else ():
+                try:
+                    remove_completed_series(series, output, root)
+                    series_removed += 1
+                    logger.info("series_recycled path=%s", series)
+                except Exception as error:
+                    logger.info("series_kept path=%s reason=%s", series, redact(str(error)))
+            logger.info("cleanup_end path=%s result=%s series_removed=%s", root, (folders, removed, errors), series_removed)
+            self.events.put(("cleanup_done", (folders, removed + series_removed, errors), series_removed))
         except Exception as error:
             logger.exception("cleanup_failed path=%s", root)
             self.events.put(("cleanup_error", error))
@@ -1135,8 +1146,11 @@ class FileAggregatorApp:
                 done = True
                 rescan = True
             elif event[0] == "cleanup_done":
-                _, (folders, removed, errors) = event
+                _, (folders, removed, errors), *series = event
+                series_removed = series[0] if series else 0
                 summary = tr("已清理 {0} 個資料夾、移除 {1} 個項目").format(folders, removed)
+                if series_removed:
+                    summary += "\n" + tr("已將 {0} 部完成的作品移至資源回收筒").format(series_removed)
                 self.hide_export_progress()
                 self.status_text.set(summary)
                 self.notify_operation(tr("清理完成（含錯誤）") if errors else tr("清理完成"),

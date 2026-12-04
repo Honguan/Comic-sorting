@@ -111,7 +111,7 @@ class QueueWorkerTests(unittest.TestCase):
             run_jobs([Job(self.root / 'missing', 'cleanup'), Job(chapter, 'cleanup')], {}, '', True,
                      threading.Event(), events.append)
         self.assertEqual([event[2] for event in events if event[0] == 'status'], ['running', 'failed', 'running', 'done'])
-        cleanup.assert_called_once_with(chapter, '')
+        cleanup.assert_called_once_with(chapter, '', include_result=False)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -196,7 +196,7 @@ class QueueWorkerTests(unittest.TestCase):
     def test_pause_on_last_item_does_not_prevent_queue_completion(self):
         pause = threading.Event()
         events = []
-        def cleanup(_path, _output):
+        def cleanup(_path, _output, include_result=False):
             pause.set()
             return 0, 0, []
         with mock.patch('queue_worker.clear_work_folders', side_effect=cleanup):
@@ -210,7 +210,7 @@ class QueueWorkerTests(unittest.TestCase):
         first, second = self.chapter(), self.chapter('Chapter 2')
         pause, stop = threading.Event(), threading.Event()
         events = []
-        def cleanup(path, _output):
+        def cleanup(path, _output, include_result=False):
             if path == first:
                 pause.set()
                 raise RuntimeError('synthetic failure')

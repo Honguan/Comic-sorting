@@ -73,6 +73,8 @@ class TranslationQueue:
         self.workflow = tk.StringVar(value=tr(MODES.get(settings.get("bt_workflow"), MODES["normal"])))
         self.export = tk.BooleanVar(value=settings.get("bt_export", False))
         self.cleanup = tk.BooleanVar(value=settings.get("bt_cleanup", False) and self.export.get())
+        self.cleanup_result = tk.BooleanVar(value=settings.get("bt_cleanup_result") is True and self.cleanup.get())
+        self.remove_series = tk.BooleanVar(value=settings.get("bt_remove_series") is True and self.export.get())
         self.open_after_completion = tk.BooleanVar(value=settings.get("bt_open_after_completion") is True)
         self.build_settings_panel(settings)
         self.build_queue_panel()
@@ -124,10 +126,13 @@ class TranslationQueue:
         self.action_entry(options_menu, "翻譯頁數")
         def sync_options():
             self.sync_menu(options_menu)
-            options_menu.entryconfigure(2, state="normal" if self.export.get() else "disabled")
+            for entry, enabled in ((2, self.export), (3, self.cleanup), (4, self.export)):
+                options_menu.entryconfigure(entry, state="normal" if enabled.get() else "disabled")
         options_menu.configure(postcommand=sync_options)
         for text, variable in (("翻譯成功後匯出 CBZ", self.export),
                                ("匯出驗證後清理快取", self.cleanup),
+                               ("清理時一併刪除 result", self.cleanup_result),
+                               ("整部作品匯出後移除作品資料夾", self.remove_series),
                                ("完成後開啟資料夾", self.open_after_completion)):
             options_menu.add_checkbutton(label=tr(text), variable=variable, command=self.output_options_changed)
         options_menu.add_separator()
@@ -545,6 +550,7 @@ class TranslationQueue:
                     bt_token_rates=dict(self.token_rates),
                     bt_workflow=self.workflow_mode(),
                     bt_python=self.python.get(), bt_export=self.export.get(), bt_cleanup=self.cleanup.get(),
+                    bt_cleanup_result=self.cleanup_result.get(), bt_remove_series=self.remove_series.get(),
                     bt_open_after_completion=self.open_after_completion.get(),
                     bt_jobs=[dict(path=str(job.path), action=job.action, status=job.status, error=job.error,
                                   start_page=job.start_page, end_page=job.end_page, range_export=job.range_export)
@@ -556,6 +562,9 @@ class TranslationQueue:
     def output_options_changed(self):
         if not self.export.get():
             self.cleanup.set(False)
+            self.remove_series.set(False)
+        if not self.cleanup.get():
+            self.cleanup_result.set(False)
         self.app.save_settings()
 
     def workflow_changed(self):
@@ -1252,9 +1261,16 @@ class TranslationQueue:
     def confirm_cleanup(self):
         if self.workflow_mode() == "prepare":
             return True
-        needs_cleanup = self.cleanup.get() or any(j.action == "cleanup" for j in self.active_jobs)
+        needs_cleanup = (self.cleanup.get() or self.remove_series.get()
+                         or any(j.action == "cleanup" for j in self.active_jobs))
         return not needs_cleanup or messagebox.askyesno(
-            tr("確認清理"), tr("只清理已完整匯出且 CBZ 驗證通過的 mask / inpainted。\n未匯出、檔案已變更或驗證失敗的章節會保留。\n清理無法復原，確定繼續？"))
+            tr("確認清理"), tr("只清理已完整匯出且 CBZ 驗證通過的 mask / inpainted。\n未匯出、檔案已變更或驗證失敗的章節會保留。\n清理無法復原，確定繼續？")
+            + self.extra_cleanup_text())
+
+    def extra_cleanup_text(self):
+        return "".join("\n\n" + tr(text) for text, enabled in (
+            ("也會清除 result（已翻譯圖片），只保留 CBZ。", self.cleanup_result.get()),
+            ("作品內所有章節都匯出驗證後，整個作品資料夾會移至資源回收筒。", self.remove_series.get())) if enabled)
 
     def integrate(self):
         if not self.app.manga_busy:

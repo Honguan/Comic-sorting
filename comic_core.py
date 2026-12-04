@@ -248,7 +248,7 @@ def validate_cleanup_export(chapter, komga_root, state):
     return info.st_mtime_ns
 
 
-def clear_work_folders(root, komga_root=None):
+def clear_work_folders(root, komga_root=None, include_result=False):
     root = Path(root)
     root_resolved = root.resolve()
     targets = []
@@ -265,7 +265,7 @@ def clear_work_folders(root, komga_root=None):
     for current, directory_names, _ in os.walk(root, onerror=report):
         for name in directory_names[:]:
             folder = Path(current) / name
-            matched = name.casefold() in WORK_FOLDER_NAMES
+            matched = name.casefold() in WORK_FOLDER_NAMES or (include_result and name.casefold() == "result")
             if matched:
                 targets.append(folder)
             try:
@@ -318,6 +318,44 @@ def clear_work_folders(root, komga_root=None):
             except (OSError, ValueError) as error:
                 errors.append(f"{child}: {error}")
     return len(targets), removed, errors
+
+
+def chapter_export_verified(chapter, komga_root, state):
+    """Raise unless the chapter's current images were exported, even if result was cleared since."""
+    chapter = Path(chapter)
+    record = state.get(f"{chapter.parent.name}/{chapter.name}")
+    if isinstance(record, dict) and record.get("originalFingerprint") == source_fingerprint(image_files(chapter))["fingerprint"]:
+        _, images = translation_status(chapter)
+        if not images or record.get("fingerprint") == source_fingerprint(images)["fingerprint"]:
+            return
+    validate_cleanup_export(chapter, komga_root, state)  # Exports recorded before originalFingerprint existed.
+
+
+def remove_completed_series(series, komga_root, root):
+    """Recycle a series folder only when every chapter in it has a verified export."""
+    series = Path(series)
+    state = load_json(Path(komga_root) / ".comic-sorting-state.json", {}, strict=True)
+    if image_files(series):
+        raise ValueError(tr("作品資料夾內有不屬於章節的圖片，保留作品"))
+    chapters = []
+    for folder in sorted(series.iterdir()):
+        if not folder.is_dir() or folder.name.startswith("."):
+            continue
+        _check_cleanup_path(folder, series.resolve())
+        if image_files(folder) or any(child.is_dir() and child.name.casefold() == "result" for child in folder.iterdir()):
+            chapters.append(folder)
+    if not chapters:
+        raise ValueError(tr("作品資料夾內沒有章節，保留作品"))
+    for chapter in chapters:
+        try:
+            chapter_export_verified(chapter, komga_root, state)
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            raise ValueError(tr("{0} 尚未完成匯出驗證，保留作品：{1}").format(chapter.name, error)) from error
+    if os.path.abspath(series.parent) != os.path.abspath(root):
+        raise ValueError(tr("只能刪除漫畫路徑內的系列或章節，不能刪除漫畫根目錄"))
+    # Callers pass a direct child of root; rebuild it on the resolved root so 8.3 short names still match.
+    delete_manga_folder(Path(root).resolve() / series.name, root)
+    return len(chapters)
 
 
 def remove_aggregated_folders(chapters, start_idx, end_idx, output, keep_last=True):
@@ -448,6 +486,8 @@ def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=
     output = output_path_for(komga_root, series_path, chapter_path)
     key = f"{Path(series_path).name}/{Path(chapter_path).name}"
     fingerprint = source_fingerprint(images)
+    # Lets a later series cleanup prove the export after result images are cleared.
+    original = source_fingerprint(image_files(chapter_path))["fingerprint"]
     previous = state.get(key, {})
     if not isinstance(previous, dict):
         previous = {}
@@ -464,6 +504,7 @@ def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=
             except (OSError, ValueError, zipfile.BadZipFile):
                 pass  # Rebuild damaged archives from the unchanged source images.
         if previous.get("outputStat") == output_stat:
+            previous.setdefault("originalFingerprint", original)
             return "skipped", output
     action = "updated" if output.exists() else "created"
     create_cbz(images, output, progress)
@@ -472,6 +513,7 @@ def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=
         "source": str(source),
         "output": str(output),
         "outputStat": [info.st_size, info.st_mtime_ns],
+        "originalFingerprint": original,
         **fingerprint,
     }
     return action, output

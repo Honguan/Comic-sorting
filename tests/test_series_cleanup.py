@@ -1,0 +1,100 @@
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from comic_core import clear_work_folders, export_chapter, load_json, remove_completed_series, save_json
+from queue_worker import Job, run_jobs
+
+
+class SeriesCleanupTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.mangas = self.base / 'Mangas'
+        self.series = self.mangas / 'Series'
+        self.output = self.base / 'Komga'
+        self.chapters = [self.series / f'Chapter {n}' for n in (1, 2)]
+        for chapter in self.chapters:
+            (chapter / 'mask').mkdir(parents=True)
+            (chapter / 'mask/1.png').write_bytes(b'mask')
+            (chapter / '1.png').write_bytes(b'source')
+        self.recycled = []
+        recycle = mock.patch('windows_recycle.recycle_folder', side_effect=self.recycle)
+        recycle.start()
+        self.addCleanup(recycle.stop)
+
+    def recycle(self, path):
+        self.recycled.append(path.name)
+        path.rename(self.base / f'recycled-{path.name}')
+
+    def export(self, chapter):
+        (chapter / 'result').mkdir(exist_ok=True)
+        (chapter / 'result/1.png').write_bytes(b'translated')
+        state_file = self.output / '.comic-sorting-state.json'
+        state = load_json(state_file, {})
+        _, archive = export_chapter(chapter.parent, chapter, self.output, state)
+        save_json(state_file, state)
+        return archive
+
+    def test_result_is_cleared_only_after_verified_export(self):
+        (self.chapters[0] / 'result').mkdir()
+        (self.chapters[0] / 'result/1.png').write_bytes(b'translated')
+        _, removed, errors = clear_work_folders(self.chapters[0], self.output, include_result=True)
+        self.assertEqual(removed, 0)
+        self.assertTrue(errors)
+        self.assertTrue((self.chapters[0] / 'result/1.png').exists())
+        archive = self.export(self.chapters[0])
+        self.assertEqual(clear_work_folders(self.chapters[0], self.output, include_result=True), (2, 2, []))
+        self.assertEqual(list((self.chapters[0] / 'result').iterdir()), [])
+        self.assertEqual((self.chapters[0] / '1.png').read_bytes(), b'source')
+        self.assertTrue(archive.is_file())
+
+    def test_series_is_recycled_only_when_every_chapter_is_exported(self):
+        self.export(self.chapters[0])
+        with self.assertRaisesRegex(ValueError, 'Chapter 2'):
+            remove_completed_series(self.series, self.output, self.mangas)
+        self.assertEqual(self.recycled, [])
+        archive = self.export(self.chapters[1])
+        # Clearing result and uploading (deleting) the CBZ must not lose the export proof.
+        for chapter in self.chapters:
+            clear_work_folders(chapter, self.output, include_result=True)
+        archive.unlink()
+        self.assertEqual(remove_completed_series(self.series, self.output, self.mangas), 2)
+        self.assertEqual(self.recycled, ['Series'])
+        self.assertTrue(self.mangas.is_dir())
+
+    def test_changed_source_or_loose_images_keep_the_series(self):
+        for chapter in self.chapters:
+            self.export(chapter)
+        source = self.chapters[1] / '1.png'
+        source.write_bytes(b'new source page')
+        with self.assertRaisesRegex(ValueError, 'Chapter 2'):
+            remove_completed_series(self.series, self.output, self.mangas)
+        self.export(self.chapters[1])
+        (self.series / 'cover.jpg').write_bytes(b'cover')
+        with self.assertRaises(ValueError):
+            remove_completed_series(self.series, self.output, self.mangas)
+        self.assertEqual(self.recycled, [])
+
+    def test_queue_clears_result_and_recycles_finished_series(self):
+        self.export(self.chapters[0])
+        (self.chapters[1] / 'result').mkdir()
+        (self.chapters[1] / 'result/1.png').write_bytes(b'translated')
+        settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True, bt_remove_series=True)
+        events = []
+        run_jobs([Job(self.chapters[0], 'export')], settings, str(self.output), True, threading.Event(), events.append)
+        self.assertIn(('status', 0, 'done', ''), events)
+        self.assertEqual(list((self.chapters[0] / 'result').iterdir()), [])
+        self.assertEqual(self.recycled, [])  # Chapter 2 is not exported yet.
+        events.clear()
+        run_jobs([Job(self.chapters[1], 'export')], settings, str(self.output), True, threading.Event(), events.append)
+        self.assertEqual(self.recycled, ['Series'])
+        self.assertTrue(any(e[0] == 'status' and e[2] == 'done' and '資源回收筒' in e[3] for e in events))
+
+
+if __name__ == '__main__':
+    unittest.main()
