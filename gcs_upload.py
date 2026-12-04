@@ -162,7 +162,9 @@ def object_name(prefix, relative):
 
 def scan(source, now):
     ready, recent = [], 0
-    for path in sorted(p for p in source.rglob('*') if p.is_file()):
+    # Dot files are app bookkeeping (export state, temp archives) and must stay local.
+    for path in sorted(p for p in source.rglob('*') if p.is_file()
+                       and not any(part.startswith('.') for part in p.relative_to(source).parts)):
         stat = path.stat()
         if now - stat.st_mtime < STALE_SECONDS:
             recent += 1

@@ -84,7 +84,8 @@ class SeriesCleanupTests(unittest.TestCase):
         self.export(self.chapters[0])
         (self.chapters[1] / 'result').mkdir()
         (self.chapters[1] / 'result/1.png').write_bytes(b'translated')
-        settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True, bt_remove_series=True)
+        settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True, bt_remove_series=True,
+                        manga_root=str(self.mangas))
         events = []
         run_jobs([Job(self.chapters[0], 'export')], settings, str(self.output), True, threading.Event(), events.append)
         self.assertIn(('status', 0, 'done', ''), events)
@@ -94,6 +95,18 @@ class SeriesCleanupTests(unittest.TestCase):
         run_jobs([Job(self.chapters[1], 'export')], settings, str(self.output), True, threading.Event(), events.append)
         self.assertEqual(self.recycled, ['Series'])
         self.assertTrue(any(e[0] == 'status' and e[2] == 'done' and '資源回收筒' in e[3] for e in events))
+
+    def test_queue_never_treats_the_manga_root_as_a_series(self):
+        oneshot = self.mangas / 'Oneshot 1'
+        oneshot.mkdir()
+        (oneshot / '1.png').write_bytes(b'source')
+        self.export(oneshot)
+        settings = dict(bt_export=True, bt_remove_series=True, manga_root=str(self.mangas))
+        events = []
+        run_jobs([Job(oneshot, 'export')], settings, str(self.output), True, threading.Event(), events.append)
+        self.assertIn(('status', 0, 'done', ''), events)
+        self.assertEqual(self.recycled, [])
+        self.assertTrue(self.mangas.is_dir())
 
 
 if __name__ == '__main__':

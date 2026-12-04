@@ -71,6 +71,8 @@ class GcsUploadTests(unittest.TestCase):
                           ('作品 B/第1話.cbz', b'cbz-b1')):
             self.write(rel, data, self.old)
         self.write('作品 B/第2話.cbz', b'still exporting', time.time())
+        self.write('.comic-sorting-state.json', b'{}', self.old)  # export records stay local
+        self.write('.cache/old.cbz.tmp', b'partial', self.old)
         self.log = []
 
     def tearDown(self):
@@ -98,14 +100,16 @@ class GcsUploadTests(unittest.TestCase):
         self.assertEqual(sorted(FakeGcs.uploads), ['作品 A/第1話.cbz', '作品 B/第1話.cbz'])
         self.assertEqual(FakeGcs.objects['作品 B/第1話.cbz'], b'cbz-b1')
         self.assertFalse((self.source / '作品 A').exists())  # emptied folder removed
-        self.assertEqual([p.name for p in self.source.rglob('*') if p.is_file()], ['第2話.cbz'])
+        self.assertEqual(sorted(p.name for p in self.source.rglob('*') if p.is_file()),
+                         ['.comic-sorting-state.json', 'old.cbz.tmp', '第2話.cbz'])
+        self.assertFalse(any(name.startswith('.') for name in FakeGcs.objects))
         self.assertTrue(self.source.is_dir())
 
     def test_hash_mismatch_or_server_error_keeps_local_files(self):
         FakeGcs.corrupt = True
         summary = self.run_upload()
         self.assertEqual((summary['failed'], summary['deleted']), (3, 0))
-        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 4)
+        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 6)
         FakeGcs.objects, FakeGcs.corrupt, FakeGcs.fail_names = {}, False, {'作品 A/第1話.cbz'}
         summary = self.run_upload()
         self.assertEqual((summary['failed'], summary['deleted']), (1, 2))
@@ -117,7 +121,7 @@ class GcsUploadTests(unittest.TestCase):
         summary = self.run_upload(dry_run=True, prefix='library/')
         self.assertEqual((summary['uploaded'], summary['deleted']), (3, 0))
         self.assertEqual(FakeGcs.uploads, [])
-        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 4)
+        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 6)
         lines = [entry[1] for entry in self.log if entry[0] == 'log']
         self.assertTrue(any('HTTP 404' in line for line in lines))
         self.assertTrue(any('library/作品 A/第1話.cbz' in line for line in lines))
@@ -131,7 +135,7 @@ class GcsUploadTests(unittest.TestCase):
         summary = self.run_upload(delete=False, prefix='lib')
         self.assertEqual((summary['uploaded'], summary['deleted']), (3, 0))
         self.assertIn('lib/作品 A/第1話.cbz', FakeGcs.objects)
-        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 4)
+        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 6)
 
     def test_settings_validation(self):
         for bucket, prefix in (('Manga', ''), ('manga-komga', '../x'), ('manga-komga', 'a\\b'), ('manga-komga', 'a//b')):

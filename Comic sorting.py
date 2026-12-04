@@ -1005,7 +1005,7 @@ class FileAggregatorApp:
         self.start_export(chapters)
 
     def start_export(self, chapters):
-        if getattr(self, "manga_busy", False):
+        if getattr(self, "manga_busy", False) or getattr(getattr(self, "translation_queue", None), "running", False):
             return
         if not self.source_is_current():
             return
@@ -1070,7 +1070,7 @@ class FileAggregatorApp:
         self.events.put(("done", counts, errors, str(output_folder), None))
 
     def confirm_cleanup(self):
-        if self.manga_busy:
+        if self.manga_busy or self.translation_queue.running:
             return
         if not self.source_is_current():
             return
