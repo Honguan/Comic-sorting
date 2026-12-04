@@ -749,6 +749,9 @@ class TranslationQueue:
         for button in (self.app.add_range_button, self.app.add_selected_button,
                        self.app.aggregate_button, self.app.aggregate_translate_button):
             button.configure(state="normal" if not busy and selection else "disabled")
+        # Library exports and cleanup also write the Komga state file the queue is updating.
+        for button in (self.app.export_selected_button, self.app.export_all_button, self.app.cleanup_button):
+            button.configure(state="disabled" if busy else "normal")
         self.workflow_choice.configure(state="disabled" if busy else "normal")
         for index in range(len(MODES)):
             self.workflow_menu.entryconfigure(index, state="disabled" if busy else "normal")
@@ -1408,7 +1411,7 @@ class TranslationQueue:
                 previous_failures.add(job.path)
             elif id(job) in indices and job.path in previous_failures:
                 blocked_jobs.add(indices[id(job)])
-        options = (dict(self.settings(), export_webp=self.app.export_webp.get()),
+        options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get()),
                    self.app.komga_path.get(), self.app.skip_unchanged.get())
         threading.Thread(target=run_jobs, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()

@@ -647,6 +647,10 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             raise RuntimeError("\n".join(errors))
     if whole_chapter and settings.get("bt_remove_series", False) and action in ("translate", "export", "cleanup"):
         try:
+            root = settings.get("manga_root", "")
+            # A chapter directly under the manga root would make the root itself the "series".
+            if not str(root).strip() or Path(root).resolve() != path.parent.parent.resolve():
+                raise ValueError(tr("作品資料夾不在漫畫根目錄的下一層，保留作品"))
             chapters = remove_completed_series(path.parent, output, path.parent.parent)
             logger.info("[%s] series_recycled path=%s chapters=%s", job_id, path.parent, chapters)
             completion_note = "\n".join(filter(None, (completion_note, tr("整部作品已完成匯出，作品資料夾已移至資源回收筒"))))

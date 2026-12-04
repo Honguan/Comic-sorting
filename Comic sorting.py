@@ -1010,7 +1010,7 @@ class FileAggregatorApp:
         self.start_export(chapters)
 
     def start_export(self, chapters):
-        if getattr(self, "manga_busy", False):
+        if getattr(self, "manga_busy", False) or getattr(getattr(self, "translation_queue", None), "running", False):
             return
         if not self.source_is_current():
             return
@@ -1075,7 +1075,7 @@ class FileAggregatorApp:
         self.events.put(("done", counts, errors, str(output_folder), None))
 
     def confirm_cleanup(self):
-        if self.manga_busy:
+        if self.manga_busy or self.translation_queue.running:
             return
         if not self.source_is_current():
             return
@@ -1107,16 +1107,17 @@ class FileAggregatorApp:
         try:
             logger.info("cleanup_start path=%s result=%s series=%s", root, include_result, remove_series)
             folders, removed, errors = clear_work_folders(root, output, include_result)
-            series_removed = 0
+            series_removed = series_kept = 0
             for series in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) if remove_series else ():
                 try:
                     remove_completed_series(series, output, root)
                     series_removed += 1
                     logger.info("series_recycled path=%s", series)
                 except Exception as error:
+                    series_kept += 1
                     logger.info("series_kept path=%s reason=%s", series, redact(str(error)))
             logger.info("cleanup_end path=%s result=%s series_removed=%s", root, (folders, removed, errors), series_removed)
-            self.events.put(("cleanup_done", (folders, removed + series_removed, errors), series_removed))
+            self.events.put(("cleanup_done", (folders, removed + series_removed, errors), series_removed, series_kept))
         except Exception as error:
             logger.exception("cleanup_failed path=%s", root)
             self.events.put(("cleanup_error", error))
@@ -1152,10 +1153,12 @@ class FileAggregatorApp:
                 rescan = True
             elif event[0] == "cleanup_done":
                 _, (folders, removed, errors), *series = event
-                series_removed = series[0] if series else 0
+                series_removed, series_kept = series if series else (0, 0)
                 summary = tr("已清理 {0} 個資料夾、移除 {1} 個項目").format(folders, removed)
                 if series_removed:
                     summary += "\n" + tr("已將 {0} 部完成的作品移至資源回收筒").format(series_removed)
+                if series_kept:
+                    summary += "\n" + tr("保留 {0} 部未完成的作品；原因見紀錄：{1}").format(series_kept, log_path())
                 self.hide_export_progress()
                 self.status_text.set(summary)
                 self.notify_operation(tr("清理完成（含錯誤）") if errors else tr("清理完成"),
