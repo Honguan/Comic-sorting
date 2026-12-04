@@ -1,0 +1,146 @@
+import base64
+import hashlib
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+from gcs_upload import GcsClient, run, validate_settings
+
+
+def md5(data):
+    return base64.b64encode(hashlib.md5(data).digest()).decode('ascii')
+
+
+class FakeGcs(BaseHTTPRequestHandler):
+    """Minimal JSON API: list, resumable init and PUT. corrupt=True returns a wrong md5Hash."""
+    objects, uploads, corrupt, fail_names = {}, [], False, set()
+
+    def reply(self, status, body=b'', headers=()):
+        self.send_response(status)
+        for key, value in headers:
+            self.send_header(key, value)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        assert self.headers['Authorization'] == 'Bearer tok'
+        url = urlsplit(self.path)
+        if url.path != '/storage/v1/b/manga-komga/o':
+            return self.reply(404, b'{"error":{"message":"The specified bucket does not exist."}}')
+        prefix = parse_qs(url.query).get('prefix', [''])[0]
+        items = [dict(name=n, size=str(len(d)), md5Hash=md5(d)) for n, d in self.objects.items() if n.startswith(prefix)]
+        self.reply(200, json.dumps(dict(items=items)).encode())
+
+    def do_POST(self):
+        meta = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert meta['storageClass'] == 'STANDARD'
+        self.reply(200, headers=[('Location', f'http://127.0.0.1:{self.server.server_port}/session/{quote(meta["name"])}')])
+
+    def do_PUT(self):
+        name = unquote(self.path.removeprefix('/session/'))
+        data = self.rfile.read(int(self.headers['Content-Length']))
+        if name in self.fail_names:
+            return self.reply(503, b'{"error":{"message":"backend error"}}')
+        self.uploads.append(name)
+        self.objects[name] = data
+        self.reply(200, json.dumps(dict(name=name, size=str(len(data)),
+                                        md5Hash=md5(b'x' if self.corrupt else data))).encode())
+
+    def log_message(self, *_args):
+        pass
+
+
+class GcsUploadTests(unittest.TestCase):
+    def setUp(self):
+        FakeGcs.objects, FakeGcs.uploads, FakeGcs.corrupt, FakeGcs.fail_names = {}, [], False, set()
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), FakeGcs)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.client = GcsClient(lambda refresh=False: 'tok', f'http://127.0.0.1:{self.server.server_port}')
+        self.temp = tempfile.TemporaryDirectory()
+        self.source = Path(self.temp.name) / 'Komga'
+        self.old = time.time() - 3600
+        self.files = {}
+        for rel, data in (('作品 A/第1話.cbz', b'cbz-a1'), ('作品 A/series.json', b'{}'),
+                          ('作品 B/第1話.cbz', b'cbz-b1')):
+            self.write(rel, data, self.old)
+        self.write('作品 B/第2話.cbz', b'still exporting', time.time())
+        self.log = []
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.temp.cleanup()
+
+    def write(self, rel, data, mtime):
+        path = self.source / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        os.utime(path, (mtime, mtime))
+        self.files[rel] = data
+
+    def run_upload(self, dry_run=False, delete=True, prefix=''):
+        config = validate_settings(dict(bucket='manga-komga', prefix=prefix, source=str(self.source), delete=delete))
+        return run(config, self.client, dry_run, threading.Event(), lambda kind, *v: self.log.append((kind, *v)))
+
+    def test_uploads_verified_files_deletes_them_and_keeps_recent_ones(self):
+        FakeGcs.objects['作品 A/series.json'] = b'{}'  # identical: skipped but still verified
+        FakeGcs.objects['作品 B/第1話.cbz'] = b'old!!!'  # same size, different hash: overwritten
+        summary = self.run_upload()
+        self.assertEqual(summary['failed'], 0)
+        self.assertEqual((summary['uploaded'], summary['same'], summary['deleted'], summary['recent']), (2, 1, 3, 1))
+        self.assertEqual(sorted(FakeGcs.uploads), ['作品 A/第1話.cbz', '作品 B/第1話.cbz'])
+        self.assertEqual(FakeGcs.objects['作品 B/第1話.cbz'], b'cbz-b1')
+        self.assertFalse((self.source / '作品 A').exists())  # emptied folder removed
+        self.assertEqual([p.name for p in self.source.rglob('*') if p.is_file()], ['第2話.cbz'])
+        self.assertTrue(self.source.is_dir())
+
+    def test_hash_mismatch_or_server_error_keeps_local_files(self):
+        FakeGcs.corrupt = True
+        summary = self.run_upload()
+        self.assertEqual((summary['failed'], summary['deleted']), (3, 0))
+        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 4)
+        FakeGcs.objects, FakeGcs.corrupt, FakeGcs.fail_names = {}, False, {'作品 A/第1話.cbz'}
+        summary = self.run_upload()
+        self.assertEqual((summary['failed'], summary['deleted']), (1, 2))
+        self.assertTrue((self.source / '作品 A/第1話.cbz').exists())
+        self.assertTrue(any('503' in entry[1] for entry in self.log if entry[0] == 'log'))
+
+    def test_dry_run_changes_nothing_and_survives_missing_bucket(self):
+        self.client.api = self.client.api + '/missing'
+        summary = self.run_upload(dry_run=True, prefix='library/')
+        self.assertEqual((summary['uploaded'], summary['deleted']), (3, 0))
+        self.assertEqual(FakeGcs.uploads, [])
+        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 4)
+        lines = [entry[1] for entry in self.log if entry[0] == 'log']
+        self.assertTrue(any('HTTP 404' in line for line in lines))
+        self.assertTrue(any('library/作品 A/第1話.cbz' in line for line in lines))
+
+    def test_real_upload_reports_missing_bucket(self):
+        self.client.api = self.client.api + '/missing'
+        with self.assertRaisesRegex(Exception, 'HTTP 404'):
+            self.run_upload()
+
+    def test_upload_keeps_local_file_without_delete_option(self):
+        summary = self.run_upload(delete=False, prefix='lib')
+        self.assertEqual((summary['uploaded'], summary['deleted']), (3, 0))
+        self.assertIn('lib/作品 A/第1話.cbz', FakeGcs.objects)
+        self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 4)
+
+    def test_settings_validation(self):
+        for bucket, prefix in (('Manga', ''), ('manga-komga', '../x'), ('manga-komga', 'a\\b'), ('manga-komga', 'a//b')):
+            with self.subTest(bucket=bucket, prefix=prefix), self.assertRaises(ValueError):
+                validate_settings(dict(bucket=bucket, prefix=prefix, source=str(self.source)))
+        with self.assertRaises(ValueError):
+            validate_settings(dict(bucket='manga-komga', prefix='', source=str(self.source / 'none')))
+        self.assertEqual(validate_settings(dict(bucket='manga-komga', prefix='/a/b/', source=str(self.source)))['prefix'], 'a/b')
+
+
+if __name__ == '__main__':
+    unittest.main()

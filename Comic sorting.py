@@ -11,6 +11,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
 from translation_queue import TranslationQueue
+from gcs_upload import GcsUploadPanel
 from app_logging import configure_logging, logger, log_path, redact
 from ui_language import LANGUAGES, set_language, tr
 import ui_theme
@@ -96,6 +97,7 @@ class FileAggregatorApp:
 
         self.build_library_panel()
         self.build_work_tabs()
+        self.gcs_upload = GcsUploadPanel(self, self.export_tab, settings)
 
         self.translation_queue = TranslationQueue(self, settings)
         self.window_grip = ttk.Sizegrip(root)
@@ -385,6 +387,7 @@ class FileAggregatorApp:
                                         if label == self.ui_language.get())}
                    if hasattr(self, "ui_language") else {}),
                 **(self.translation_queue.settings() if hasattr(self, "translation_queue") else {}),
+                **(self.gcs_upload.settings() if hasattr(self, "gcs_upload") else {}),
             })
             return True
         except OSError as error:
