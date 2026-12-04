@@ -328,6 +328,9 @@ def chapter_export_verified(chapter, komga_root, state):
         _, images = translation_status(chapter)
         if not images or record.get("fingerprint") == source_fingerprint(images)["fingerprint"]:
             return
+    if isinstance(record, dict) and "originalFingerprint" in record:
+        # Source or result changed since export; mtime checks below can tie within one timestamp tick.
+        raise ValueError(tr("來源或前處理資料已更新，請重新匯出後再清理"))
     validate_cleanup_export(chapter, komga_root, state)  # Exports recorded before originalFingerprint existed.
 
 
