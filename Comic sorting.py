@@ -81,6 +81,7 @@ class FileAggregatorApp:
         self.komga_path = tk.StringVar(value=settings.get("komga_path", ""))
         self.skip_unchanged = tk.BooleanVar(value=settings.get("skip_unchanged", True) is True)
         self.open_after_export = tk.BooleanVar(value=settings.get("open_after_export", False) is True)
+        self.export_webp = tk.BooleanVar(value=settings.get("export_webp") is True)
         self.remove_sources_after_aggregate = tk.BooleanVar(
             value=settings.get("remove_sources_after_aggregate") is True)
         self.keep_last_source = tk.BooleanVar(value=settings.get("keep_last_source") is not False)
@@ -343,6 +344,9 @@ class FileAggregatorApp:
         self.open_checkbox = ttk.Checkbutton(
             options, text=tr("匯出完成後開啟輸出資料夾"), variable=self.open_after_export, command=self.save_settings)
         self.open_checkbox.pack(side="left", padx=px(12))
+        self.webp_checkbox = ttk.Checkbutton(
+            export, text=tr("PNG/JPG 轉成 WebP"), variable=self.export_webp, command=self.save_settings)
+        self.webp_checkbox.pack(anchor="w", after=options)
         buttons = ttk.Frame(export)
         buttons.pack(fill="x")
         self.export_selected_button = ttk.Button(buttons, text=tr("匯出選取項目"), style="Accent.TButton",
@@ -379,6 +383,7 @@ class FileAggregatorApp:
                 "keep_last_source": self.keep_last_source.get(),
                 "skip_unchanged": self.skip_unchanged.get(),
                 "open_after_export": self.open_after_export.get(),
+                "export_webp": self.export_webp.get(),
                 "series_sort": self.series_sort,
                 "series_sort_descending": self.series_sort_descending,
                 "window_size": self.window_size,
@@ -1025,12 +1030,12 @@ class FileAggregatorApp:
         self.show_export_progress("determinate")
         self.progress.configure(maximum=1)
         self.status_text.set(tr("準備匯出…"))
-        options = (self.komga_path.get(), self.skip_unchanged.get())
+        options = (self.komga_path.get(), self.skip_unchanged.get(), self.export_webp.get())
         threading.Thread(target=self.export_worker, args=(chapters, *options), daemon=True).start()
         self.root.after(50, self.poll_events)
 
-    def export_worker(self, chapters, komga_path, skip_unchanged):
-        logger.info("export_start chapters=%s output=%s skip_unchanged=%s", len(chapters), komga_path, skip_unchanged)
+    def export_worker(self, chapters, komga_path, skip_unchanged, webp=False):
+        logger.info("export_start chapters=%s output=%s skip_unchanged=%s webp=%s", len(chapters), komga_path, skip_unchanged, webp)
         root = Path(komga_path)
         state_file = root / ".comic-sorting-state.json"
         counts = {"created": 0, "updated": 0, "skipped": 0, "failed": 0}
@@ -1050,7 +1055,7 @@ class FileAggregatorApp:
                 action, output = export_chapter(
                     chapter.parent, chapter, root, state, skip_unchanged,
                     lambda current, total, chapter_name=name: self.events.put(
-                        ("progress", chapter_name, current, total)))
+                        ("progress", chapter_name, current, total)), webp)
                 counts[action] += 1
                 output_folders.add(output.parent)
                 logger.info("export_%s source=%s output=%s", action, chapter, output)

@@ -143,6 +143,7 @@ class ComicSortingTests(unittest.TestCase):
         app.remove_sources_after_aggregate = value(False)
         app.keep_last_source = value(True)
         app.skip_unchanged, app.open_after_export = value(True), value(False)
+        app.export_webp = value(False)
         app.series_sort, app.series_sort_descending = "updated", True
         app.window_size, app.window_maximized = None, False
         with mock.patch.object(comic, "save_json", side_effect=OSError("denied")), \
@@ -159,6 +160,7 @@ class ComicSortingTests(unittest.TestCase):
             app.remove_sources_after_aggregate = value(True)
             app.keep_last_source = value(False)
             app.skip_unchanged, app.open_after_export = value(True), value(False)
+            app.export_webp = value(False)
             app.series_sort, app.series_sort_descending = "updated", True
             app.window_size, app.window_maximized = None, False
             path = Path(temp) / "settings.json"

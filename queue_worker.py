@@ -633,7 +633,7 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
         state = load_json(state_file, {}, strict=True)
         emit(("stage", "匯出", 0))
         export_action, archive = export_chapter(path.parent, path, target, state, skip,
-                                                progress=export_progress)
+                                                progress=export_progress, webp=settings.get("export_webp", False))
         save_json(state_file, state)
         result_path = archive
         logger.info("[%s] export_%s output=%s", job_id, export_action, archive)
