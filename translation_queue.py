@@ -1300,6 +1300,10 @@ class TranslationQueue:
             if (exporting or cleaning) and not self.app.komga_path.get().strip():
                 error_tab = self.app.export_tab
                 raise ValueError(tr("請設定 Komga 輸出路徑"))
+            if exporting:
+                error_tab = self.app.export_tab
+                self.app.gcs_upload.queue_config(self.app.komga_path.get())  # Reject a bad bucket before translating.
+                error_tab = self.app.queue_tab
             return True
         except (OSError, ValueError) as error:
             logger.exception("queue_validation_failed")
@@ -1411,7 +1415,8 @@ class TranslationQueue:
                 previous_failures.add(job.path)
             elif id(job) in indices and job.path in previous_failures:
                 blocked_jobs.add(indices[id(job)])
-        options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get()),
+        options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get(),
+                        gcs_upload=self.app.gcs_upload.queue_config(self.app.komga_path.get())),
                    self.app.komga_path.get(), self.app.skip_unchanged.get())
         threading.Thread(target=run_jobs, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()

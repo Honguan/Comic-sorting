@@ -640,12 +640,29 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
         emit(("stage", "匯出", 100))
     if stop.is_set():
         raise RuntimeError(tr("已停止，未執行後續清理"))
-    if action == "cleanup" or (whole_chapter and settings.get("bt_cleanup", False) and action in ("translate", "export")):
+    gcs = settings.get("gcs_upload") if result_path is not None and str(result_path).endswith(".cbz") else None
+    upload_failed = False
+    if gcs:
+        from gcs_upload import object_name, upload_verified
+        name = object_name(gcs["prefix"], Path(result_path).relative_to(Path(output).resolve()))
+        try:
+            emit(("stage", "上傳", 0))
+            upload_verified(gcs, Path(result_path), name, stop)
+            logger.info("[%s] gcs_upload_verified object=%s", job_id, name)
+            emit(("stage", "上傳", 100))
+        except Exception as error:
+            if stop.is_set():
+                raise RuntimeError(tr("已停止，未執行後續清理")) from error
+            # The translation is done; keep cache, result and CBZ so the upload can be retried.
+            upload_failed = True
+            logger.warning("[%s] gcs_upload_failed object=%s error=%s", job_id, name, redact(str(error)))
+            completion_note = "\n".join(filter(None, (completion_note, tr("上傳失敗，已保留快取、result 與 CBZ：{0}").format(redact(str(error))))))
+    if not upload_failed and (action == "cleanup" or (whole_chapter and settings.get("bt_cleanup", False) and action in ("translate", "export"))):
         folders, removed, errors = clear_work_folders(path, output, include_result=settings.get("bt_cleanup_result", False))
         logger.info("[%s] cleanup_result folders=%s removed=%s errors=%s", job_id, folders, removed, errors)
         if errors:
             raise RuntimeError("\n".join(errors))
-    if whole_chapter and settings.get("bt_remove_series", False) and action in ("translate", "export", "cleanup"):
+    if not upload_failed and whole_chapter and settings.get("bt_remove_series", False) and action in ("translate", "export", "cleanup"):
         try:
             root = settings.get("manga_root", "")
             # A chapter directly under the manga root would make the root itself the "series".
@@ -657,9 +674,18 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
         except Exception as error:
             # An unfinished series is the normal case: keep the job successful and log why.
             logger.info("[%s] series_kept path=%s reason=%s", job_id, path.parent, redact(str(error)))
+    if gcs and not upload_failed and gcs["delete"]:
+        archive = Path(result_path)
+        archive.unlink()  # Verified in the cloud; cleanup above already used the local copy.
+        try:
+            archive.parent.rmdir()  # Only when the series folder in Komga is now empty.
+        except OSError:
+            pass
+        logger.info("[%s] gcs_local_deleted path=%s", job_id, archive)
     if stop.is_set():
         raise RuntimeError(tr("已停止"))
-    emit(("status", index, "done_warning" if action == "translate" and isinstance(diagnostic, str) and diagnostic else "done", completion_note))
+    warning = upload_failed or (action == "translate" and isinstance(diagnostic, str) and diagnostic)
+    emit(("status", index, "done_warning" if warning else "done", completion_note))
     if action == "translate":
         emit(("result", result_path))
     logger.info("[%s] job_done", job_id)
