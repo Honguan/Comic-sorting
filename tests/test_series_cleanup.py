@@ -83,6 +83,36 @@ class SeriesCleanupTests(unittest.TestCase):
             remove_completed_series(self.series, self.output, self.mangas)
         self.assertEqual(self.recycled, [])
 
+    def test_queue_uploads_before_cleaning_and_keeps_everything_on_failure(self):
+        chapter = self.chapters[0]
+        (chapter / 'result').mkdir()
+        (chapter / 'result/1.png').write_bytes(b'translated')
+        settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True,
+                        gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+        archive = self.output / 'Series' / 'Chapter 1.cbz'
+        uploads = []
+
+        def upload(config, path, name, stop):
+            self.assertTrue((chapter / 'result/1.png').exists())  # nothing cleaned before the upload
+            uploads.append((name, path.read_bytes()[:2]))
+            if len(uploads) == 1:
+                raise OSError('network down')
+
+        events = []
+        with mock.patch('gcs_upload.upload_verified', side_effect=upload):
+            run_jobs([Job(chapter, 'export')], settings, str(self.output), True, threading.Event(), events.append)
+            status = [e for e in events if e[0] == 'status'][-1]
+            self.assertEqual(status[2], 'done_warning')
+            self.assertIn('network down', status[3])
+            self.assertTrue(archive.is_file() and (chapter / 'result/1.png').exists() and (chapter / 'mask/1.png').exists())
+            events.clear()
+            run_jobs([Job(chapter, 'export')], settings, str(self.output), True, threading.Event(), events.append)
+        self.assertIn(('status', 0, 'done', ''), events)
+        self.assertEqual(uploads[-1], ('lib/Series/Chapter 1.cbz', b'PK'))
+        self.assertFalse(archive.exists() or (chapter / 'result/1.png').exists() or (chapter / 'mask/1.png').exists())
+        self.assertEqual((chapter / '1.png').read_bytes(), b'source')
+        self.assertTrue((self.output / '.comic-sorting-state.json').is_file())
+
     def test_queue_clears_result_and_recycles_finished_series(self):
         self.export(self.chapters[0])
         (self.chapters[1] / 'result').mkdir()
