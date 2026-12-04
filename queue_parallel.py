@@ -21,6 +21,10 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             path = job.path.resolve()
             previous[index] = paths.get(path)
             paths[path] = index
+        else:
+            # Export and cleanup skip preprocessing: the translate worker runs them in queue order.
+            states[index] = 'prepared'
+            ready[index].set()
     active = {'prepare': False, 'translate': False}
     totals = {'prepare': 0, 'translate': 0}
     snapshots, timings = {}, {}

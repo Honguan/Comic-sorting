@@ -21,11 +21,11 @@ from queue_stats import SnapshotTotals
 from model_pricing import open_pricing
 from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count
 from queue_history import HistoryWindow, elapsed_text, save_run, usage_text, usage_columns, JEV_FIELDS, jev_totals, jev_columns, create_model_table, fill_model_usage
-from queue_errors import error_details, error_info
+from queue_errors import error_info, error_summary
 from ntfy_notifications import NtfyNotifications
 from queue_start_dialog import QueueStartDialog
 from queue_schedule import QueueSchedule
-from queue_phases import MODES, READY, MARKER, prepared
+from queue_phases import MODES, READY, MARKER, prepared, invalidate_translated
 
 
 ACTIONS = {"translate": "翻譯", "export": "匯出", "cleanup": "清理"}
@@ -210,19 +210,19 @@ class TranslationQueue:
         self.actions.update({"移除選取": self.remove, "上移": lambda: self.move(-1),
                              "下移": lambda: self.move(1),
                              "移到最上": lambda: self.move(-1, to_edge=True),
-                             "移到最下": lambda: self.move(1, to_edge=True), "重試": self.retry,
+                             "移到最下": lambda: self.move(1, to_edge=True), "重試": self.retry, "重新翻譯": self.retranslate,
                              "清除已完成": self.clear_completed, "取消選取": self.clear_selection})
         self.operations_button = ttk.Menubutton(details_row, text=tr("操作"))
         self.operations_button.pack(side="left")
         self.operations_menu = tk.Menu(self.operations_button, tearoff=False)
-        for label in ("移除選取", "上移", "下移", "移到最上", "移到最下", "重試", "清除已完成", "取消選取"):
+        for label in ("移除選取", "上移", "下移", "移到最上", "移到最下", "重試", "清除已完成", "取消選取", "重新翻譯"):
             self.action_entry(self.operations_menu, label)
         self.menu_entry(self.operations_menu, tr("排程啟動"), self.scheduler.show, lambda: "normal")
         self.menu_entry(self.operations_menu, tr("調整範圍與順序…"), lambda: self.start(configure=True), idle)
         self.operations_menu.configure(postcommand=lambda: self.sync_menu(self.operations_menu))
         self.operations_button.configure(menu=self.operations_menu)
 
-        for label in ("重試", "上移", "下移", "移到最上", "移到最下", "翻譯頁數"):
+        for label in ("重試", "上移", "下移", "移到最上", "移到最下", "翻譯頁數", "重新翻譯"):
             self.action_entry(self.context_menu, label)
         self.context_menu.add_separator()
         self.context_menu.add_command(label=tr("複製完整路徑"), accelerator="Ctrl+C", command=copy_paths)
@@ -714,7 +714,7 @@ class TranslationQueue:
         item = selection[0]
         job = next((job for job in jobs if len(selection) == 1 and str(id(job)) == item), None)
         if job:
-            reason = error_info(job.status, job.error)[1]
+            reason = error_summary(job.status, job.error)
             heading = f"{job.path.name} · {tr(STATUSES[job.status])}"
             metadata = " · ".join((tr(ACTIONS[job.action]), self.page_range_text(job)))
             self.selection_details.set("\n".join(filter(None, (heading, reason, metadata, str(job.path), summary))))
@@ -773,6 +773,7 @@ class TranslationQueue:
             "翻譯頁數": single_translation,
             "移除選取": bool(selected),
             "重試": bool(self.retry_targets()),
+            "重新翻譯": any(job.action == "translate" for job in self.retry_targets()),
             "清除已完成": any(j.status in ("done", "done_warning") for j in self.jobs),
         }
         for label, direction in (("上移", -1), ("下移", 1)):
@@ -840,7 +841,7 @@ class TranslationQueue:
                 self.tree.insert(root, "end", iid=series, text=job.path.parent.name, open=bool(query) or open_groups.get(series, False))
             self.tree.insert(series, "end", iid=item, text=f"{index}. {job.path.name}", tags=(job.status,),
                              values=(tr(FOLDER_KINDS[folder_kind(job.path.name)]), tr(ACTIONS[job.action]), self.page_range_text(job), tr(STATUSES[job.status]),
-                                     error_info(job.status, job.error)[1]))
+                                     error_summary(job.status, job.error)))
         # One call: each selection change queues a <<TreeviewSelect>> that reruns update_controls.
         restored = [item for item in selected if self.tree.exists(item)]
         if restored:
@@ -1133,6 +1134,13 @@ class TranslationQueue:
                     (job.status in ("failed", "done_warning", "cancelled", "blocked")
                      or (job.status == "done" and selection == (str(id(job)),))))]
 
+    def retranslate(self):
+        """Retry, but translate again even when the chapter was already translated cleanly."""
+        for job in self.retry_targets():
+            if job.action == "translate":
+                invalidate_translated(job.path)
+        self.retry()
+
     def retry(self):
         if self.running or self.app.manga_busy:
             return
@@ -1196,7 +1204,7 @@ class TranslationQueue:
         for job in self.jobs:
             if str(id(job)) in selected:
                 status = tr("前處理完成／待翻譯") if job.status == "prepared" else tr(STATUSES[job.status])
-                messagebox.showinfo(tr("工作詳情"), f"{job.path}\n{tr(ACTIONS[job.action])} / {status}\n{self.page_range_text(job)}\n\n{error_details(job.status, job.error)}")
+                messagebox.showinfo(tr("工作詳情"), f"{job.path}\n{tr(ACTIONS[job.action])} / {status}\n{self.page_range_text(job)}\n\n{error_summary(job.status, job.error)}")
                 break
 
     def edit_page_range(self):

@@ -14,6 +14,7 @@ from queue_stats import merge_snapshots
 MODES = {"normal": "原本流程", "prepare": "只跑前處理", "translate": "只翻譯已前處理", "two_pass": "先全部前處理再翻譯", "parallel": "前處理與翻譯並行"}
 READY = ("pending", "prepared", "skipped")
 MARKER = ".comic-sorting-prepared.json"
+TRANSLATED = ".comic-sorting-translated.json"
 
 
 def signature(path):
@@ -77,6 +78,23 @@ def invalidate_prepared(path, selected):
         save_json(path / MARKER, marker)
 
 
+def translated(path, sources):
+    """True when the last whole-chapter translation finished cleanly for these exact source images."""
+    try:
+        marker = load_json(path / TRANSLATED, {}, strict=True)
+        return marker.get("version") == 1 and marker.get("sources") == {p.name: signature(p) for p in sources}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def mark_translated(path, sources):
+    save_json(path / TRANSLATED, dict(version=1, sources={p.name: signature(p) for p in sources}))
+
+
+def invalidate_translated(path):
+    (path / TRANSLATED).unlink(missing_ok=True)
+
+
 def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint=None, blocked_jobs=(), before_job=None):
     if settings["bt_workflow"] == "parallel":
         from queue_parallel import run_parallel_jobs
@@ -105,7 +123,9 @@ def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, che
             for phase in phases:
                 if stop.is_set() or aborted:
                     break
-                indices = [i for i, job in enumerate(jobs) if i not in failed and job.action == "translate"]
+                # Export and cleanup jobs need no preprocessing; they run in the translate pass.
+                indices = [i for i, job in enumerate(jobs) if i not in failed
+                           and (job.action == "translate" or phase == "translate")]
                 if not indices:
                     break
                 phase_config = deepcopy(config)
@@ -162,9 +182,10 @@ def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, che
                          pause=pause, checkpoint=save_checkpoint if checkpoint else None,
                          before_job=(lambda index: before_job(indices[index])) if before_job else None,
                          blocked_jobs=tuple(i for i, original in enumerate(indices) if original in blocked_jobs))
-        for index, job in enumerate(jobs):
-            if job.action != "translate" and not stop.is_set() and not aborted:
-                emit(("status", index, "skipped", tr("兩階段模式只處理翻譯項目")))
+        if mode == "prepare" and before_job is None:
+            for index, job in enumerate(jobs):
+                if job.action != "translate" and not stop.is_set() and not aborted:
+                    emit(("status", index, "skipped", tr("只跑前處理時不處理匯出與清理項目")))
         if not stop.is_set() and not aborted:
             emit(("total", len(jobs)))
     except Exception as error:

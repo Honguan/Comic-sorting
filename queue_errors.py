@@ -125,6 +125,16 @@ def error_info(status: str, error: str) -> tuple[str, str]:
     return code, tr(REASONS[code])
 
 
+def error_summary(status: str, error: str) -> str:
+    """Queue text: the classified reason, or the raw message's last line when no rule matched."""
+    code, reason = error_info(status, error)
+    if code in ('UNKNOWN_ERROR', 'RUN_WARNING'):
+        lines = [line.strip() for line in redact(str(error)).splitlines() if line.strip()]
+        if lines:
+            return re.sub(r'^\w+(?:Error|Exception): ', '', lines[-1])
+    return reason
+
+
 def error_details(status: str, error: str) -> str:
     code, reason = error_info(status, error)
     return reason if code else redact(str(error))

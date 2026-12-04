@@ -501,7 +501,8 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     Returns None after emitting a terminal prepared/skipped status, otherwise
     (whole_chapter, completion_note, diagnostic, result_path) for the follow-up steps.
     """
-    from queue_phases import prepared, prepared_pages, mark_prepared, invalidate_prepared, signature, page_record
+    from queue_phases import (prepared, prepared_pages, mark_prepared, invalidate_prepared, signature, page_record,
+                              translated, mark_translated, invalidate_translated)
     completion_note = ""
     sources = image_files(path)
     if not sources:
@@ -512,6 +513,15 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
         raise ValueError(tr("來源有同名不同副檔名的圖片，翻譯結果會互相覆蓋；請先移除重複檔：{0}").format(
             "、".join(" / ".join(names) for names in duplicates[:5])))
     selected = job.select_pages(sources)
+    if selected == sources and translated(path, sources):
+        status, results = translation_status(path)
+        if status == tr("可匯出"):
+            # Translated cleanly before (e.g. only export or upload failed): continue from export.
+            if phase == "prepare":
+                emit(("status", index, "prepared", tr("翻譯已完成，略過前處理")))
+                return None
+            logger.info("[%s] translation_reused results=%s", job_id, len(results))
+            return True, tr("翻譯已完成，從匯出繼續"), None, results[0].parent
     reusable = set(prepared_pages(path, selected)) if phase == "prepare" else set()
     pending = [p for p in selected if p not in reusable]
     ready = not pending if phase == "prepare" else prepared(path, selected) if phase else False
@@ -560,6 +570,8 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
             mark_prepared(path, [source])
     logger.info("[%s] translation_pages start=%s end=%s selected=%s total=%s", job_id,
                 job.start_page, job.end_page or len(sources), len(selected), len(sources))
+    if phase != "prepare":
+        invalidate_translated(path)
     with tempfile.TemporaryDirectory(prefix="comic-sorting-pages-") as temporary:
         page_manifest = None
         request = None
@@ -612,6 +624,8 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     elif not whole_chapter:
         completion_note = "\n".join(filter(None, (completion_note, tr("指定頁面已完成；全章結果尚未齊全，略過自動匯出與清理"))))
         logger.info("[%s] partial_range_completed export_cleanup_skipped", job_id)
+    if whole_chapter and len(selected) == len(sources):
+        mark_translated(path, sources)
     result_path = translated[0].parent
     logger.info("[%s] result_verified sources=%s results=%s", job_id, len(image_files(path)), len(translated))
     return whole_chapter, completion_note, diagnostic, result_path

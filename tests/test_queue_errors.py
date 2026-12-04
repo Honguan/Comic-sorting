@@ -100,3 +100,12 @@ class QueueErrorTests(unittest.TestCase):
         self.assertNotIn('Something unexpected:', details)
         self.assertNotIn('a' * 40, details)
         self.assertEqual(error_details('done', 'partial page range'), 'partial page range')
+
+    def test_queue_summary_shows_the_raw_line_of_unclassified_errors(self):
+        from queue_errors import error_summary
+        trace = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: 轉成 WebP 後頁面名稱重複'
+        self.assertEqual(error_summary('failed', trace), '轉成 WebP 後頁面名稱重複')
+        secret = error_summary('failed', 'boom ' + 'sk-or-v1-' + 'a' * 40)
+        self.assertIn('boom', secret)
+        self.assertNotIn('a' * 40, secret)
+        self.assertEqual(error_summary('failed', 'at capacity'), REASONS['LLM_CAPACITY'])

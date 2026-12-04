@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from comic_core import load_json, save_json
-from queue_phases import MARKER, mark_prepared, prepared
+from queue_phases import MARKER, TRANSLATED, mark_prepared, prepared
 from queue_worker import Job, run_jobs, run_translation
 
 
@@ -33,12 +33,12 @@ class PhaseTests(unittest.TestCase):
             (path / folder).mkdir(exist_ok=True)
             (path / folder / '[1].png').write_bytes(b'artifact')
 
-    def run_mode(self, mode, execute, **options):
+    def run_mode(self, mode, execute, output='', **options):
         events = []
         settings = dict(bt_path='installed', bt_config=str(self.config), bt_workflow=mode, **options)
         with patch('queue_worker.translator_command', side_effect=lambda root, config, python, chapter, **kw:
                    ([str(chapter), config], self.root, None)), patch('queue_worker.run_translation', side_effect=execute):
-            run_jobs(self.jobs, settings, '', True, threading.Event(), events.append)
+            run_jobs(self.jobs, settings, output, True, threading.Event(), events.append)
         return events
 
     def test_phase_configs_preserve_native_account_path_and_clean_up(self):
@@ -49,6 +49,7 @@ class PhaseTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 for job in self.jobs:
                     (job.path / MARKER).unlink(missing_ok=True)
+                    (job.path / TRANSLATED).unlink(missing_ok=True)
                     if mode == 'translate':
                         self.artifacts(job.path)
                         mark_prepared(job.path, [job.path / '[1].png'])
@@ -171,9 +172,10 @@ class PhaseTests(unittest.TestCase):
                     self.assertEqual(sum(e[0] == 'paused' for e in events), 1)
                     self.assertEqual(sum(e[0] == 'resumed' for e in events), 1)
                     self.assertIn('translate', calls)
-                # Force actual preprocessing in the next scenario.
+                # Force actual preprocessing and translation in the next scenario.
                 for job in self.jobs:
                     (job.path / MARKER).unlink(missing_ok=True)
+                    (job.path / TRANSLATED).unlink(missing_ok=True)
 
     def test_parallel_stop_interrupts_both_active_sessions(self):
         from queue_parallel import run_parallel_jobs
@@ -232,7 +234,7 @@ class PhaseTests(unittest.TestCase):
     def test_parallel_duplicate_path_waits_for_previous_translation(self):
         from queue_parallel import run_parallel_jobs
         self.jobs.append(Job(self.jobs[0].path, 'translate'))
-        self.jobs.insert(0, Job(self.jobs[0].path, 'export'))
+        self.jobs.append(Job(self.jobs[0].path, 'export'))
         order = []
         def execute(command, root, env, stop, progress, **kw):
             path, phase = Path(command[0]), kw['request']['phase']
@@ -244,12 +246,21 @@ class PhaseTests(unittest.TestCase):
                 (path / 'result/[1].png').write_bytes(b'translated')
                 # Invalidate readiness, so the duplicate must prepare again.
                 (path / 'inpainted/[1].png').write_bytes(b'changed')
+        output = self.root / 'Komga'
         with patch('queue_worker.TranslationSession', side_effect=lambda *a: Mock()):
-            events = self.run_mode('parallel', execute)
-        first_translate = order.index(('translate', 'Chapter 1'))
-        second_prepare = len(order) - 1 - order[::-1].index(('prepare', 'Chapter 1'))
-        self.assertLess(first_translate, second_prepare)
-        self.assertEqual(order.count(('translate', 'Chapter 1')), 2)
+            events = self.run_mode('parallel', execute, output=str(output))
+        statuses = [(phase, e[1], e[2], e[3]) for kind, phase, e in (x for x in events if x[0] == 'phase_event')
+                    if e[0] == 'status' and e[2] != 'running']
+        # The duplicate is only looked at after the first translation finished, then reuses it.
+        first_done = statuses.index(('translate', 0, 'done', ''))
+        duplicate = next(i for i, s in enumerate(statuses) if s[:2] == ('prepare', 2))
+        self.assertLess(first_done, duplicate)
+        self.assertEqual(statuses[duplicate][2], 'prepared')
+        self.assertIn(('translate', 2, 'done', '翻譯已完成，從匯出繼續'), statuses)
+        self.assertEqual(order.count(('translate', 'Chapter 1')), 1)
+        # Export jobs are no longer skipped in parallel mode.
+        self.assertIn(('translate', 3, 'done', ''), statuses)
+        self.assertTrue((output / self.root.name / 'Chapter 1.cbz').is_file())
 
     def test_parallel_reuses_persisted_preprocessing_after_restart(self):
         path = self.jobs[0].path

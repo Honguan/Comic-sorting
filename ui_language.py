@@ -674,7 +674,6 @@ TRANSLATIONS.update({
     '前處理完成／待翻譯': {'en': 'Preprocessed / awaiting translation', 'ja': '前処理完了／翻訳待ち'},
     '尚未完成前處理，或來源／前處理成果已變更；請先跑前處理': {'en': 'Preprocessing is missing or its source/artifacts changed; preprocess first.', 'ja': '前処理が未完了、または元画像・処理結果が変更されています。先に前処理してください。'},
     '前處理期間來源圖片已變更，請重新執行': {'en': 'Source images changed during preprocessing; run it again.', 'ja': '前処理中に元画像が変更されました。再実行してください。'},
-    '兩階段模式只處理翻譯項目': {'en': 'Phased workflows only process translation jobs.', 'ja': '二段階フローは翻訳項目のみ処理します。'},
 })
 
 TRANSLATIONS.update({
@@ -856,4 +855,8 @@ TRANSLATIONS.update({
     '上傳': {'en': 'Upload', 'ja': 'アップロード'},
     '佇列匯出後立即上傳，驗證成功才清理快取與 result': {'en': 'Upload right after queue export; clean caches and result only after verification', 'ja': 'キュー出力直後にアップロードし、検証成功後にのみキャッシュと result を削除'},
     '上傳失敗，已保留快取、result 與 CBZ：{0}': {'en': 'Upload failed; caches, result and CBZ were kept: {0}', 'ja': 'アップロードに失敗したため、キャッシュ・result・CBZ を保持しました: {0}'},
+    '只跑前處理時不處理匯出與清理項目': {'en': 'Preprocess-only mode skips export and cleanup jobs', 'ja': '前処理のみのモードでは出力とクリーンアップ項目を処理しません'},
+    '翻譯已完成，略過前處理': {'en': 'Already translated; preprocessing skipped', 'ja': '翻訳済みのため前処理をスキップしました'},
+    '翻譯已完成，從匯出繼續': {'en': 'Already translated; continued from export', 'ja': '翻訳済みのため出力から再開しました'},
+    '重新翻譯': {'en': 'Translate again', 'ja': '再翻訳'},
 })

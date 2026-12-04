@@ -9,6 +9,7 @@ from unittest import mock
 
 from comic_core import export_chapter, output_path_for, save_json
 from queue_worker import BT_STAGES, Job, parse_bt_progress, run_jobs, run_translation
+from queue_phases import TRANSLATED
 
 
 class QueueWorkerTests(unittest.TestCase):
@@ -304,6 +305,7 @@ class QueueWorkerTests(unittest.TestCase):
                     mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
                     mock.patch("queue_worker.run_translation"):
                 events = []
+                (chapter / TRANSLATED).unlink(missing_ok=True)  # translate again on every pass
                 run_jobs([Job(chapter, "translate")], dict(settings, bt_export=exporting, bt_cleanup=exporting),
                          str(output), True, threading.Event(), events.append)
                 expected = output_path_for(output, chapter.parent, chapter) if exporting else chapter / "result"
@@ -311,6 +313,33 @@ class QueueWorkerTests(unittest.TestCase):
                 self.assertEqual([e for e in events if e[0] == "result"], [("result", expected)])
                 self.assertGreater(events.index(("result", expected)), events.index(("status", 0, "done", "")))
                 self.assertEqual((chapter / "mask" / "keep.png").exists(), not exporting)
+
+    def test_retry_after_failed_export_continues_without_translating_again(self):
+        chapter = self.chapter()
+        output = self.root / "output"
+        settings = dict(bt_path="installed", bt_config="")
+        with mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
+                mock.patch("queue_worker.run_translation", return_value="LLM failed on page 2") as translate:
+            run_jobs([Job(chapter, "translate")], settings, str(output), True, threading.Event(), lambda e: None)
+            self.assertFalse((chapter / TRANSLATED).exists())  # a run with errors never counts as translated
+            translate.return_value = None
+            # Export fails after a clean translation (the Komga path is a file).
+            blocker = self.root / "blocker"
+            blocker.write_bytes(b"")
+            events = []
+            run_jobs([Job(chapter, "translate")], dict(settings, bt_export=True), str(blocker), True,
+                     threading.Event(), events.append)
+            self.assertEqual([e[2] for e in events if e[0] == "status"][-1], "failed")
+            self.assertEqual(translate.call_count, 2)
+            events = []
+            run_jobs([Job(chapter, "translate")], dict(settings, bt_export=True), str(output), True,
+                     threading.Event(), events.append)
+            self.assertEqual(translate.call_count, 2)
+            self.assertIn(("status", 0, "done", "翻譯已完成，從匯出繼續"), events)
+            self.assertTrue(output_path_for(output, chapter.parent, chapter).is_file())
+            (chapter / "0.png").write_bytes(b"new source")  # a changed source must be translated again
+            run_jobs([Job(chapter, "translate")], settings, str(output), True, threading.Event(), lambda e: None)
+            self.assertEqual(translate.call_count, 3)
 
     def test_subprocess_failure_keeps_twenty_clean_diagnostic_lines(self):
         script = ("print('\\x1b[31mERROR\\x1b[0m'); "
