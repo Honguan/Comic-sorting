@@ -17,7 +17,7 @@ import uuid
 
 from app_logging import logger, log_path, redact
 
-from comic_core import (clear_work_folders, duplicate_stems, export_chapter, image_files,
+from comic_core import (clear_work_folders, remove_completed_series, duplicate_stems, export_chapter, image_files,
                         load_json, save_json, translation_status, translations_complete)
 from ui_language import tr
 from queue_errors import error_info
@@ -641,10 +641,18 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
     if stop.is_set():
         raise RuntimeError(tr("已停止，未執行後續清理"))
     if action == "cleanup" or (whole_chapter and settings.get("bt_cleanup", False) and action in ("translate", "export")):
-        folders, removed, errors = clear_work_folders(path, output)
+        folders, removed, errors = clear_work_folders(path, output, include_result=settings.get("bt_cleanup_result", False))
         logger.info("[%s] cleanup_result folders=%s removed=%s errors=%s", job_id, folders, removed, errors)
         if errors:
             raise RuntimeError("\n".join(errors))
+    if whole_chapter and settings.get("bt_remove_series", False) and action in ("translate", "export", "cleanup"):
+        try:
+            chapters = remove_completed_series(path.parent, output, path.parent.parent)
+            logger.info("[%s] series_recycled path=%s chapters=%s", job_id, path.parent, chapters)
+            completion_note = "\n".join(filter(None, (completion_note, tr("整部作品已完成匯出，作品資料夾已移至資源回收筒"))))
+        except Exception as error:
+            # An unfinished series is the normal case: keep the job successful and log why.
+            logger.info("[%s] series_kept path=%s reason=%s", job_id, path.parent, redact(str(error)))
     if stop.is_set():
         raise RuntimeError(tr("已停止"))
     emit(("status", index, "done_warning" if action == "translate" and isinstance(diagnostic, str) and diagnostic else "done", completion_note))
