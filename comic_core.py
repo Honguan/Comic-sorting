@@ -1,6 +1,7 @@
 """Filesystem operations shared by the comic sorting UI and translation queue."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from ui_language import tr
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+WEBP_QUALITY = 90  # Visually lossless for translated pages at a fraction of PNG size.
 WORK_FOLDER_NAMES = {"mask", "inpainted"}
 FOLDER_KINDS = {"chapter": "單一章節", "merged": "整合資料夾"}
 
@@ -240,7 +242,7 @@ def validate_cleanup_export(chapter, komga_root, state):
                 _check_cleanup_path(candidate, chapter.resolve())
                 if candidate.stat().st_mtime_ns > info.st_mtime_ns:
                     raise ValueError(tr("來源或前處理資料已更新，請重新匯出後再清理"))
-    validate_cbz(archive, images)
+    validate_cbz(archive, images, record.get("webp", False))
     current = archive.stat()
     if ([current.st_size, current.st_mtime_ns] != archive_stat
             or source_fingerprint(images)["fingerprint"] != record["fingerprint"]):
@@ -402,8 +404,31 @@ def output_path_for(komga_root, series_path, chapter_path):
     return Path(komga_root) / Path(series_path).name / f"{Path(chapter_path).name}.cbz"
 
 
-def validate_cbz(archive, expected_images):
-    expected = [path.name for path in expected_images]
+WEBP_SOURCES = {".png", ".jpg", ".jpeg"}
+
+
+def cbz_names(images, webp=False):
+    """Archive entry names; with webp, PNG/JPG pages are stored as <stem>.webp."""
+    names = [f"{path.stem}.webp" if webp and path.suffix.casefold() in WEBP_SOURCES else path.name
+             for path in images]
+    if len({name.casefold() for name in names}) != len(names):
+        raise ValueError(tr("轉成 WebP 後頁面名稱重複，請改名後再匯出"))
+    return names
+
+
+def webp_bytes(image):
+    from PIL import Image
+    with Image.open(image) as picture:
+        if picture.mode not in ("RGB", "RGBA"):
+            alpha = picture.mode in ("LA", "PA") or "transparency" in picture.info
+            picture = picture.convert("RGBA" if alpha else "RGB")
+        buffer = io.BytesIO()
+        picture.save(buffer, "WEBP", quality=WEBP_QUALITY, method=4)
+    return buffer.getvalue()
+
+
+def validate_cbz(archive, expected_images, webp=False):
+    expected = cbz_names(expected_images, webp)
     with zipfile.ZipFile(archive, "r") as cbz:
         names = cbz.namelist()
         if cbz.testzip() is not None:
@@ -427,7 +452,7 @@ def _replace_file(source, target):
             time.sleep(0.02 * 2 ** attempt)
 
 
-def create_cbz(images, output, progress=None):
+def create_cbz(images, output, progress=None, webp=False):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(dir=output.parent, prefix=f".{output.name}.", suffix=".tmp")
@@ -435,11 +460,14 @@ def create_cbz(images, output, progress=None):
     temporary = Path(name)
     try:
         with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED) as cbz:
-            for index, image in enumerate(images, 1):
-                cbz.write(image, image.name)
+            for index, (image, name) in enumerate(zip(images, cbz_names(images, webp)), 1):
+                if name == image.name:
+                    cbz.write(image, name)
+                else:
+                    cbz.writestr(name, webp_bytes(image))
                 if progress:
                     progress(index, len(images))
-        validate_cbz(temporary, images)
+        validate_cbz(temporary, images, webp)
         _replace_file(temporary, output)
     except Exception:
         temporary.unlink(missing_ok=True)
@@ -476,7 +504,7 @@ def save_json(path, data):
 
 
 def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=True,
-                   progress=None):
+                   progress=None, webp=False):
     chapter_path, komga_root = Path(chapter_path).resolve(), Path(komga_root).resolve()
     if chapter_path.is_relative_to(komga_root) or komga_root.is_relative_to(chapter_path):
         raise ValueError(tr("匯出與漫畫路徑不可互相包含"))
@@ -494,12 +522,13 @@ def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=
     source = images[0].parent.resolve()
     if previous.get("source") and Path(previous["source"]).resolve() != source:
         raise ValueError(tr("輸出已屬於其他來源，請改用不同的 Komga 路徑或系列名稱：{0}").format(output))
-    if skip_unchanged and output.is_file() and previous.get("fingerprint") == fingerprint["fingerprint"]:
+    if (skip_unchanged and output.is_file() and previous.get("fingerprint") == fingerprint["fingerprint"]
+            and previous.get("webp", False) == webp):
         info = output.stat()
         output_stat = [info.st_size, info.st_mtime_ns]
         if "outputStat" not in previous:
             try:
-                validate_cbz(output, images)
+                validate_cbz(output, images, webp)
                 previous["outputStat"] = output_stat
             except (OSError, ValueError, zipfile.BadZipFile):
                 pass  # Rebuild damaged archives from the unchanged source images.
@@ -507,13 +536,14 @@ def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=
             previous.setdefault("originalFingerprint", original)
             return "skipped", output
     action = "updated" if output.exists() else "created"
-    create_cbz(images, output, progress)
+    create_cbz(images, output, progress, webp)
     info = output.stat()
     state[key] = {
         "source": str(source),
         "output": str(output),
         "outputStat": [info.st_size, info.st_mtime_ns],
         "originalFingerprint": original,
+        "webp": webp,
         **fingerprint,
     }
     return action, output

@@ -1408,7 +1408,8 @@ class TranslationQueue:
                 previous_failures.add(job.path)
             elif id(job) in indices and job.path in previous_failures:
                 blocked_jobs.add(indices[id(job)])
-        options = (self.settings(), self.app.komga_path.get(), self.app.skip_unchanged.get())
+        options = (dict(self.settings(), export_webp=self.app.export_webp.get()),
+                   self.app.komga_path.get(), self.app.skip_unchanged.get())
         threading.Thread(target=run_jobs, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()
         self.app.root.after(50, self.poll)

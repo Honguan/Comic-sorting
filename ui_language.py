@@ -848,4 +848,6 @@ TRANSLATIONS.update({
     '作品資料夾內有不屬於章節的圖片，保留作品': {'en': 'The series folder has images outside any chapter; series kept.', 'ja': '作品フォルダーに章に属さない画像があるため、作品を保持しました。'},
     '作品資料夾內沒有章節，保留作品': {'en': 'The series folder has no chapters; series kept.', 'ja': '作品フォルダーに章がないため、作品を保持しました。'},
     '{0} 尚未完成匯出驗證，保留作品：{1}': {'en': '{0} has no verified export yet; series kept: {1}', 'ja': '{0} は出力検証が未完了のため、作品を保持しました: {1}'},
+    'PNG/JPG 轉成 WebP': {'en': 'Convert PNG/JPG to WebP', 'ja': 'PNG/JPG を WebP に変換'},
+    '轉成 WebP 後頁面名稱重複，請改名後再匯出': {'en': 'Page names collide after WebP conversion; rename them and export again.', 'ja': 'WebP 変換後にページ名が重複します。名前を変更してから再出力してください。'},
 })
