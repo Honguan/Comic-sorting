@@ -156,6 +156,17 @@ class GcsClient:
         return base64.b64encode(reader.md5.digest()).decode('ascii'), json.loads(body)
 
 
+_token = GcloudToken()  # One cached gcloud token for queue uploads.
+
+
+def upload_verified(config, path, name, stop, client=None):
+    """Upload one finished file and raise unless the cloud copy's MD5 and size match."""
+    size = path.stat().st_size
+    sent, result = (client or GcsClient(_token)).upload(config['bucket'], name, path, size, stop)
+    if result.get('md5Hash') != sent or int(result.get('size', -1)) != size:
+        raise UploadError(tr('上傳後 MD5 或大小與雲端不一致'))
+
+
 def object_name(prefix, relative):
     return (prefix + '/' if prefix else '') + relative.as_posix()
 
@@ -250,6 +261,7 @@ class GcsUploadPanel:
         self.prefix = tk.StringVar(value=settings.get('gcs_prefix', ''))
         self.source = tk.StringVar(value=settings.get('gcs_source', 'D:\\Komga'))
         self.delete = tk.BooleanVar(value=settings.get('gcs_delete_after') is not False)
+        self.auto = tk.BooleanVar(value=settings.get('gcs_auto_upload') is True)
         self.status = tk.StringVar(value=tr('尚未上傳'))
         self.events = queue.Queue()
         self.stop = threading.Event()
@@ -265,6 +277,8 @@ class GcsUploadPanel:
             if variable is self.source:
                 ttk.Button(row, text=tr('瀏覽'), command=self.browse).pack(side='left', padx=px(6, 0))
         ttk.Checkbutton(box, text=tr('上傳並驗證成功後刪除本機檔案'), variable=self.delete,
+                        command=self.save).pack(anchor='w', pady=px(2))
+        ttk.Checkbutton(box, text=tr('佇列匯出後立即上傳，驗證成功才清理快取與 result'), variable=self.auto,
                         command=self.save).pack(anchor='w', pady=px(2))
         row = ttk.Frame(box)
         row.pack(fill='x', pady=px(4))
@@ -284,7 +298,16 @@ class GcsUploadPanel:
 
     def settings(self):
         return dict(gcs_bucket=self.bucket.get().strip(), gcs_prefix=self.prefix.get().strip(),
-                    gcs_source=self.source.get().strip(), gcs_delete_after=self.delete.get())
+                    gcs_source=self.source.get().strip(), gcs_delete_after=self.delete.get(),
+                    gcs_auto_upload=self.auto.get())
+
+    def queue_config(self, komga_path):
+        """Upload settings for the queue, or None when automatic upload is off."""
+        if not self.auto.get():
+            return None
+        config = validate_settings(dict(bucket=self.bucket.get(), prefix=self.prefix.get(),
+                                        source=komga_path, delete=self.delete.get()))
+        return dict(bucket=config['bucket'], prefix=config['prefix'], delete=config['delete'])
 
     def browse(self):
         folder = filedialog.askdirectory(initialdir=self.source.get() or None)

@@ -2604,6 +2604,13 @@ class WorkflowTests(unittest.TestCase):
                     case.tearDown()
 
 
+    def test_schedule_notices_new_delete_options(self):
+        q = self.app.translation_queue
+        for variable in (q.cleanup_result, q.remove_series, self.app.export_webp):
+            before = q.scheduler.options()
+            variable.set(not variable.get())
+            self.assertNotEqual(q.scheduler.options(), before)
+
     def test_library_export_and_cleanup_wait_for_the_queue(self):
         q = self.app.translation_queue
         q.running = True
