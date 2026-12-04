@@ -351,7 +351,10 @@ def remove_completed_series(series, komga_root, root):
             chapter_export_verified(chapter, komga_root, state)
         except (OSError, ValueError, zipfile.BadZipFile) as error:
             raise ValueError(tr("{0} 尚未完成匯出驗證，保留作品：{1}").format(chapter.name, error)) from error
-    delete_manga_folder(series, root)
+    if os.path.abspath(series.parent) != os.path.abspath(root):
+        raise ValueError(tr("只能刪除漫畫路徑內的系列或章節，不能刪除漫畫根目錄"))
+    # Callers pass a direct child of root; rebuild it on the resolved root so 8.3 short names still match.
+    delete_manga_folder(Path(root).resolve() / series.name, root)
     return len(chapters)
 
 
