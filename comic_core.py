@@ -100,6 +100,18 @@ def image_count(folder):
                    for entry in entries)
 
 
+def newest_per_page(images, sources):
+    """BallonsTranslator saves <page stem><save format>; after a format change keep only each page's newest file."""
+    shared = {stem for stem, count in Counter(path.stem.casefold() for path in sources).items() if count > 1}
+    newest = {}
+    for path in images:
+        stem = path.stem.casefold()
+        old = newest.setdefault(stem, path)
+        if old is not path and stem not in shared and path.stat().st_mtime_ns > old.stat().st_mtime_ns:
+            newest[stem] = path
+    return [path for path in images if path.stem.casefold() in shared or newest[path.stem.casefold()] is path]
+
+
 def translation_status(chapter_folder, *, source_images=None):
     result = Path(chapter_folder) / "result"
     if not result.is_dir():
@@ -108,8 +120,11 @@ def translation_status(chapter_folder, *, source_images=None):
     if not result.is_dir() or is_link_or_junction(result):
         return tr("未翻譯"), []
     images = image_files(result)
-    if images and not translations_complete(image_files(chapter_folder) if source_images is None else source_images, images):
-        return tr("部分翻譯"), images
+    if images:
+        sources = image_files(chapter_folder) if source_images is None else source_images
+        images = newest_per_page(images, sources)
+        if not translations_complete(sources, images):
+            return tr("部分翻譯"), images
     return (tr("可匯出") if images else tr("結果為空")), images
 
 
