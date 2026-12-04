@@ -848,4 +848,7 @@ TRANSLATIONS.update({
     '作品資料夾內有不屬於章節的圖片，保留作品': {'en': 'The series folder has images outside any chapter; series kept.', 'ja': '作品フォルダーに章に属さない画像があるため、作品を保持しました。'},
     '作品資料夾內沒有章節，保留作品': {'en': 'The series folder has no chapters; series kept.', 'ja': '作品フォルダーに章がないため、作品を保持しました。'},
     '{0} 尚未完成匯出驗證，保留作品：{1}': {'en': '{0} has no verified export yet; series kept: {1}', 'ja': '{0} は出力検証が未完了のため、作品を保持しました: {1}'},
+    '作品資料夾不在漫畫根目錄的下一層，保留作品': {'en': 'The series folder is not directly under the manga root; series kept.', 'ja': '作品フォルダーが漫画ルートの直下にないため、作品を保持しました。'},
+    '{0} 不是章節資料夾（名稱沒有數字），保留作品': {'en': '{0} is not a chapter folder (no number in its name); series kept.', 'ja': '{0} は章フォルダーではありません（名前に数字がありません）。作品を保持しました。'},
+    '保留 {0} 部未完成的作品；原因見紀錄：{1}': {'en': 'Kept {0} unfinished series; see the log for reasons: {1}', 'ja': '未完了の {0} 作品を保持しました。理由はログを参照: {1}'},
 })

@@ -2604,6 +2604,21 @@ class WorkflowTests(unittest.TestCase):
                     case.tearDown()
 
 
+    def test_library_export_and_cleanup_wait_for_the_queue(self):
+        q = self.app.translation_queue
+        q.running = True
+        q.update_controls()
+        buttons = (self.app.export_selected_button, self.app.export_all_button, self.app.cleanup_button)
+        self.assertEqual([str(b.cget('state')) for b in buttons], ['disabled'] * 3)
+        with mock.patch.object(self.app, 'set_manga_busy') as busy,                 mock.patch.object(comic.messagebox, 'askyesno') as ask:
+            self.app.start_export([Path('x')])
+            self.app.confirm_cleanup()
+        busy.assert_not_called()
+        ask.assert_not_called()
+        q.running = False
+        q.update_controls()
+        self.assertEqual([str(b.cget('state')) for b in buttons], ['normal'] * 3)
+
     def test_layout_fits_standard_desktop(self):
         self.root.geometry('1024x780')
         self.root.deiconify()
