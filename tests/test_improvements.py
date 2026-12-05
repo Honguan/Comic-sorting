@@ -347,7 +347,7 @@ class UIImprovementsTests(SharedTkTestCase):
             app.translation_queue.events.put(("stage", "匯出", 50))
             app.translation_queue.poll()
             for tab, controls in (
-                    (app.queue_tab, (app.translation_queue.start_button, app.translation_queue.pause_button,
+                    (app.queue_tab, (app.translation_queue.start_button,
                                      app.translation_queue.stop_button,
                                      app.translation_queue.total,
                                      app.translation_queue.history_button,

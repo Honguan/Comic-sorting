@@ -337,13 +337,14 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             completion_note = "已匯出過，略過匯出"
             result_path = None
         else:
-            emit(("stage", "匯出", 0))
-            export_action, archive = export_chapter(path.parent, path, target, state, skip,
-                                                    progress=export_progress, webp=settings.get("export_webp", False))
+            emit(("stage", "匯出", 0, path.name))
+            export_action, archive = export_chapter(
+                path.parent, path, target, state, skip, webp=settings.get("export_webp", False),
+                progress=export_progress and (lambda count, total: export_progress(count, total, path.name)))
             save_json(state_file, state)
             result_path = archive
             logger.info("[%s] export_%s output=%s", job_id, export_action, archive)
-            emit(("stage", "匯出", 100))
+            emit(("stage", "匯出", 100, path.name))
     if stop.is_set():
         raise RuntimeError("已停止，未執行後續清理")
     gcs = settings.get("gcs_upload") if result_path is not None and str(result_path).endswith(".cbz") else None
@@ -352,10 +353,10 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
         from gcs_client import object_name, upload_verified
         name = object_name(gcs["prefix"], Path(result_path).relative_to(Path(output).resolve()))
         try:
-            emit(("stage", "上傳", 0))
+            emit(("stage", "上傳", 0, path.name))
             upload_verified(gcs, Path(result_path), name, stop)
             logger.info("[%s] gcs_upload_verified object=%s", job_id, name)
-            emit(("stage", "上傳", 100))
+            emit(("stage", "上傳", 100, path.name))
         except Exception as error:
             if stop.is_set():
                 raise RuntimeError("已停止，未執行後續清理") from error
@@ -407,16 +408,51 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
     run_started = time.monotonic()
     paused_seconds = 0
     run_timestamp = datetime.now().astimezone().isoformat(timespec='seconds')
-    def export_progress(count, total):
+    def export_progress(count, total, name=""):
         if stop.is_set():
             raise RuntimeError("已停止；未執行此項目的後續動作")
-        emit(("stage", "匯出", int(count * 100 / total)))
+        emit(("stage", "匯出", int(count * 100 / total), name))
 
     session = TranslationSession(stop) if phase or sum(job.action == "translate" for job in jobs) > 1 else None
     failed_paths = set()
     run_id = uuid.uuid4().hex[:10]
     logger.info("[%s] queue_start jobs=%s export=%s cleanup=%s", run_id, len(jobs),
                 settings.get("bt_export", False), settings.get("bt_cleanup", False))
+    # A translated chapter exports, uploads and cleans up on this thread while the next chapter
+    # translates; anything that depends on it (same path, export/cleanup jobs, pause) waits first.
+    pending = None  # (thread, path) of the chapter still finishing
+
+    def settle():
+        """Wait for the finishing chapter, then save its checkpoint; False stops the queue."""
+        nonlocal pending
+        if pending is None:
+            return True
+        pending[0].join()
+        pending = None
+        return checkpoint is None or checkpoint()
+
+    def fail(index, action, path, job_id, error):
+        status = "cancelled" if stop.is_set() else "failed"
+        code, reason = error_info(status, str(error))
+        logger.error("[%s] job_%s action=%s path=%s error_code=%s reason=%s", job_id,
+                     status, action, path, code, reason, exc_info=error)
+        failed_paths.add(path)
+        emit(("status", index, status, redact(str(error))))
+        if code == "LLM_QUOTA":
+            # Preserve the failed job's quota diagnostic; leave later jobs pending.
+            stop.set()
+            logger.error("[%s] queue_stopped error_code=%s reason=%s", run_id, code, reason)
+
+    def finish(index, job, path, outcome, job_id, job_started, job_timestamp):
+        if outcome is not None:
+            try:
+                complete_job(job, index, path, outcome, settings, output, skip, stop, emit, job_id, export_progress)
+            except Exception as error:
+                fail(index, job.action, path, job_id, error)
+        emit(("job_time", index, job_timestamp, datetime.now().astimezone().isoformat(timespec='seconds'),
+              time.monotonic() - job_started))
+        emit(("total", index + 1))
+
     try:
         for index, job in enumerate(jobs):
             if before_job is not None and not before_job(index):
@@ -425,6 +461,8 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
                 emit(("total", index + 1))
                 continue
             if pause is not None and pause.is_set() and not stop.is_set():
+                if not settle():
+                    break
                 paused_at = time.monotonic()
                 logger.info("[%s] queue_paused next_job=%s", run_id, index + 1)
                 emit(("paused", paused_at))
@@ -437,6 +475,8 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
             if stop.is_set():
                 break
             path, action = Path(job.path).resolve(), job.action
+            if pending is not None and (action != "translate" or pending[1] == path) and not settle():
+                break
             job_id = f"{run_id}/{index + 1}"
             logger.info("[%s] job_start action=%s path=%s", job_id, action, path)
             if path in failed_paths or index in blocked_jobs:
@@ -466,27 +506,26 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
                     outcome = translate_job(job, index, path, settings, session, phase, stop, emit, job_id)
                 else:
                     outcome = (True, "", None, None)
-                if outcome is not None:
-                    complete_job(job, index, path, outcome, settings, output, skip, stop, emit, job_id, export_progress)
             except Exception as error:
                 if action == "translate" and session is not None:
                     session.close()
-                status = "cancelled" if stop.is_set() else "failed"
-                code, reason = error_info(status, str(error))
-                logger.exception("[%s] job_%s action=%s path=%s error_code=%s reason=%s", job_id,
-                                 status, action, path, code, reason)
-                failed_paths.add(path)
-                emit(("status", index, status, redact(str(error))))
-                if code == "LLM_QUOTA":
-                    # Preserve the failed job's quota diagnostic; leave later jobs pending.
-                    stop.set()
-                    logger.error("[%s] queue_stopped error_code=%s reason=%s", run_id, code, reason)
-            emit(("job_time", index, job_timestamp, datetime.now().astimezone().isoformat(timespec='seconds'),
-                  time.monotonic() - job_started))
-            emit(("total", index + 1))
-            if checkpoint is not None and not checkpoint():
+                fail(index, action, path, job_id, error)
+                outcome = None
+            # The previous chapter finishes before this one does, so totals and checkpoints stay in order.
+            halted = not settle()
+            if action == "translate" and outcome is not None and not stop.is_set() and not halted:
+                thread = threading.Thread(target=finish, args=(index, job, path, outcome, job_id,
+                                                               job_started, job_timestamp), daemon=True)
+                pending = (thread, path)
+                thread.start()
+                continue
+            finish(index, job, path, outcome, job_id, job_started, job_timestamp)
+            if halted or (checkpoint is not None and not checkpoint()):
                 break
+        settle()
     finally:
+        if pending is not None:
+            pending[0].join()
         if session is not None:
             session.close(graceful=True)
         logger.info("[%s] queue_end stopped=%s failed_paths=%s", run_id, stop.is_set(), len(failed_paths))

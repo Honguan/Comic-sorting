@@ -279,6 +279,44 @@ class QueueWorkerTests(unittest.TestCase):
                 self.assertGreater(events.index(("result", expected)), events.index(("status", 0, "done", "")))
                 self.assertEqual((chapter / "mask" / "keep.png").exists(), not exporting)
 
+    def test_export_overlaps_next_translation_but_dependent_jobs_wait(self):
+        import comic_core
+        first, second = self.chapter("Chapter 1"), self.chapter("Chapter 2")
+        output = self.root / "output"
+        second_started, overlapped, calls = threading.Event(), [], []
+
+        def translate(*_args, **_kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                second_started.set()
+
+        def export(series, chapter, *args, **kwargs):
+            if Path(chapter) == first:
+                # Chapter 1 keeps exporting until Chapter 2 has started translating.
+                overlapped.append(second_started.wait(5))
+            return comic_core.export_chapter(series, chapter, *args, **kwargs)
+
+        events = []
+        with mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
+                mock.patch("queue_worker.run_translation", side_effect=translate), \
+                mock.patch("queue_worker.export_chapter", side_effect=export):
+            run_jobs([Job(first, "translate"), Job(second, "translate"), Job(first, "cleanup")],
+                     dict(bt_path="installed", bt_config="", bt_export=True), str(output), True,
+                     threading.Event(), events.append)
+        self.assertEqual(overlapped, [True])
+        statuses = [event[1:3] for event in events if event[0] == "status"]
+        self.assertEqual(sorted(statuses), sorted([(0, "running"), (0, "done"), (1, "running"), (1, "done"),
+                                                   (2, "running"), (2, "done")]))
+        # The cleanup of Chapter 1 starts only after Chapter 1 finished exporting.
+        self.assertLess(statuses.index((0, "done")), statuses.index((2, "running")))
+        self.assertLess(statuses.index((1, "done")), statuses.index((2, "running")))
+        totals = [event[1] for event in events if event[0] == "total"]
+        self.assertEqual(totals, [1, 2, 3])
+        stages = [event for event in events if event[0] == "stage"]
+        self.assertIn(("stage", "匯出", 100, "Chapter 1"), stages)
+        self.assertTrue(output_path_for(output, first.parent, first).exists())
+        self.assertTrue(output_path_for(output, second.parent, second).exists())
+
     def test_retry_after_failed_export_continues_without_translating_again(self):
         chapter = self.chapter()
         output = self.root / "output"

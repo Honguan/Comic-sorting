@@ -55,7 +55,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             emit(('resumed', duration))
 
     def worker(phase):
-        terminal = None
+        terminals = set()  # Finished jobs not yet checkpointed; the translate phase may overlap two.
 
         def before(index):
             with lock:
@@ -76,20 +76,19 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             return False
 
         def persist():
-            nonlocal terminal
             if checkpoint is not None and not checkpoint():
                 stop.set()
                 return False
             with lock:
-                if terminal is not None:
-                    (ready if phase == 'prepare' else consumed)[terminal].set()
-                    terminal = None
+                if terminals:
+                    for index in terminals:
+                        (ready if phase == 'prepare' else consumed)[index].set()
+                    terminals.clear()
                     active[phase] = False
                 update_pause()
             return not stop.is_set()
 
         def forward(event):
-            nonlocal terminal
             kind = event[0]
             with lock:
                 if kind in ('done', 'run_time'):
@@ -101,7 +100,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     if status == 'running':
                         running[phase] = index
                     else:
-                        terminal = index
+                        terminals.add(index)
                         if running.get(phase) == index:
                             del running[phase]
                 if kind == 'total':

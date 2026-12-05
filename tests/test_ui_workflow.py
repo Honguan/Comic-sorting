@@ -1162,7 +1162,7 @@ class WorkflowTests(SharedTkTestCase):
         q.render()
         q.tree.selection_set(str(id(jobs[0])))
         q.update_controls()
-        self.assertEqual(q.start_button['text'], '開始執行')
+        self.assertEqual(q.start_button['text'], '執行選取（1 項）')
         self.assertEqual(q.start_targets(), (jobs[0],))
         q.tree.selection_set('series:' + str(paths[0].parent))
         self.assertEqual(q.start_targets(), tuple(jobs[:2]))
@@ -2246,7 +2246,7 @@ class WorkflowTests(SharedTkTestCase):
             root.deiconify()
             root.update()
             widgets = (app.library_menu, app.enqueue_button,
-                       q.start_button, q.pause_button, q.stop_button,
+                       q.start_button, q.stop_button,
                        q.operations_button, q.history_button, q.zoom_button)
             self.assertTrue(q.tree.bbox(str(id(q.jobs[-1]))))  # every queued job stays visible
             for widget in widgets:
@@ -2739,7 +2739,8 @@ class WorkflowTests(SharedTkTestCase):
 
         def emit(event):
             q.events.put(event)
-            if event[0] == 'total':
+            # Tk only on the main thread: a chapter's export runs on a worker while the next one translates.
+            if event[0] == 'total' and threading.current_thread() is threading.main_thread():
                 q.poll()
                 checkpoints.append(find_runs(self.app.history_path)[0])
 
@@ -2842,13 +2843,17 @@ class WorkflowTests(SharedTkTestCase):
             batch_id = q.history_run['id']
             q.events.put(('status', 0, 'running', ''))
             q.poll()
-            q.pause_button.invoke()
+            self.assertEqual(q.stop_button.cget('text'), '停止')
+            q.stop_button.invoke()  # First press: pause after the current chapter.
             self.assertTrue(q.pause_requested.is_set())
             self.assertFalse(q.stop.is_set())
+            self.assertEqual(q.stop_button.cget('text'), '立即停止')
+            self.assertEqual(q.start_button.cget('text'), '繼續佇列')
             self.assertFalse(q.start_button.instate(['disabled']))
             q.start_button.invoke()  # Cancel a pending pause without starting another worker.
             self.assertFalse(q.pause_requested.is_set())
-            q.pause_button.invoke()
+            self.assertEqual(q.stop_button.cget('text'), '停止')
+            q.stop_button.invoke()
             for event in [('bt_progress', 'OCR', 100, 2, 2, '00:00'), ('stage_time', 0, 'OCR', 5),
                           ('status', 0, 'done', ''),
                           ('job_time', 0, 'start', 'end', 5), ('total', 1), ('paused', 105)]:
@@ -2894,6 +2899,30 @@ class WorkflowTests(SharedTkTestCase):
             stored = find_runs(self.app.history_path)
             self.assertEqual(len(stored), 1)
             self.assertEqual((stored[0]['id'], stored[0]['status'], stored[0]['elapsed_seconds']), (batch_id, 'done', 10))
+
+    def test_stop_button_pauses_first_then_stops_and_start_names_a_selection(self):
+        q = self.app.translation_queue
+        q.add_paths([self.chapter('Chapter 1'), self.chapter('Chapter 2'), self.chapter('Chapter 3')], 'translate')
+        q.update_controls()
+        self.assertEqual(q.start_button.cget('text'), '開始執行')
+        q.tree.selection_set(str(id(q.jobs[0])), str(id(q.jobs[2])))
+        q.update_controls()
+        self.assertEqual(q.start_button.cget('text'), '執行選取（2 項）')
+        q.clear_selection()
+        self.assertEqual(q.start_button.cget('text'), '開始執行')
+        self.assertTrue(q.stop_button.instate(['disabled']))
+        with mock.patch.object(q, 'validate', return_value=True), mock.patch('translation_queue.threading.Thread'):
+            q.start()
+        q.stop_button.invoke()
+        self.assertTrue(q.pause_requested.is_set())
+        self.assertFalse(q.stop.is_set())
+        q.stop_button.invoke()
+        self.assertTrue(q.stop.is_set())
+        self.assertEqual(q.label.get(), '佇列停止中')
+        self.assertTrue(q.stop_button.instate(['disabled']))
+        q.events.put(('done',))
+        q.poll()
+        self.assertFalse(q.running)
 
     def test_elapsed_time_accumulates_per_job_and_freezes_on_completion(self):
         from translation_queue import elapsed_text

@@ -286,9 +286,8 @@ class TranslationQueue:
         self.context_menu.add_command(label="取消選取", command=self.clear_selection)
         self.context_menu.add_command(label="複製漫畫名稱", command=lambda: copy_manga_names(
             self.tree, (path.parent for path in self.selected_paths())))
-        self.pause_button = ttk.Button(row, text="暫停", command=self.request_pause, width=0)
-        self.pause_button.pack(side="left", padx=px(2))
-        self.stop_button = ttk.Button(row, text="停止", command=self.request_stop, width=0)
+        # One button: the first press pauses after the current chapter, the second stops at once.
+        self.stop_button = ttk.Button(row, text="停止", command=self.press_stop, width=0)
         self.stop_button.pack(side="left", padx=px(2))
         self.action_entry(self.context_menu, "清除已完成")
         self.summary = tk.StringVar()
@@ -319,7 +318,7 @@ class TranslationQueue:
         self.history_button = ttk.Button(details_row, text="歷史紀錄", command=self.open_history, width=0)
         self.zoom_button = ttk.Button(details_row, text="放大佇列", command=self.toggle_zoom, width=0)
         self.navigation_buttons = (self.operations_button, self.history_button, self.zoom_button)
-        self.footer_buttons = (self.start_button, self.pause_button, self.stop_button)
+        self.footer_buttons = (self.start_button, self.stop_button)
         for button in (*self.footer_buttons, self.operations_button):
             button.pack_forget()
 
@@ -633,14 +632,15 @@ class TranslationQueue:
         self.app.sync_library_controls(busy)
         resumable = self.running and self.pause_requested.is_set() and not self.stop.is_set()
         self.workflow_choice.configure(state="disabled" if busy else "normal")
-        self.start_button.configure(text="繼續佇列" if resumable else START_TEXT[self.workflow_mode()],
-                                    state="normal" if resumable or (not busy and self.start_targets()) else "disabled")
-        self.pause_button.configure(
-            state="normal" if self.running and not self.stop.is_set() and not self.pause_requested.is_set()
-            and any(j.status in READY for j in self.active_jobs) else "disabled",
-            text="已暫停" if self.paused_at is not None else
-            "等待暫停" if self.pause_requested.is_set() else "暫停")
-        self.stop_button.configure(state="normal" if self.running else "disabled")
+        targets = () if busy else self.start_targets()
+        start_text = START_TEXT[self.workflow_mode()]
+        if resumable:
+            start_text = "繼續佇列"
+        elif targets and self.tree.selection():
+            start_text = "執行選取（{0} 項）".format(len(targets))  # A selection limits the run to it.
+        self.start_button.configure(text=start_text, state="normal" if resumable or targets else "disabled")
+        self.stop_button.configure(state="normal" if self.running and not self.stop.is_set() else "disabled",
+                                   text="立即停止" if self.pause_requested.is_set() else "停止")
         selection = self.tree.selection()
         selected = self.selected_job_ids()
         enabled = {
@@ -1137,10 +1137,16 @@ class TranslationQueue:
             self.app.show_tab(error_tab)
             return False
 
+    def press_stop(self):
+        if self.pause_requested.is_set():
+            self.request_stop()
+        else:
+            self.request_pause()
+
     def request_pause(self):
         if self.running and not self.stop.is_set():
             self.pause_requested.set()
-            self.label.set("完成目前項目後暫停")
+            self.label.set("完成目前章節後暫停；再按「立即停止」會中斷目前章節")
             self.update_controls()
 
     def request_stop(self):
@@ -1279,10 +1285,11 @@ class TranslationQueue:
             for name in names:
                 if self.bt_job_indices.get(name) == index:
                     self.show_bt_progress(name, STATUSES[job.status])
+        if phase == 'translate' and job.status != "running" and self.phase_jobs.get('step'):
+            self.phase_jobs['step'] = ''  # Its export/upload ended with the job.
+            self.show_phase_label()
         if phase and any(self.bt_job_indices.get(name) == index for name in names):
             self.phase_jobs[phase] = job.path.name if job.status == "running" else '—'
-            if phase == 'translate':
-                self.phase_jobs['step'] = ''
             self.show_phase_label()
 
     def show_phase_label(self):
@@ -1356,14 +1363,15 @@ class TranslationQueue:
                 self.bt_elapsed[name] = None  # Only pair page counts with timing from the same progress report.
                 self.show_bt_progress(name)
             elif event[0] == "stage":
+                chapter = event[3] + " " if len(event) > 3 and event[3] else ""
                 if phase is not None:
-                    # Export and upload run after translation; name them on the status line instead of a bar.
-                    self.phase_jobs['step'] = ('' if event[2] >= 100 else
-                                               "上傳 GCS" if event[1] == "上傳" else f"{event[1]} {event[2]}%")
+                    # Export and upload may overlap the next translation; name the chapter they belong to.
+                    self.phase_jobs['step'] = ('' if event[2] >= 100 else f"{chapter}上傳 GCS" if event[1] == "上傳"
+                                               else f"{chapter}{event[1]} {event[2]}%")
                     self.show_phase_label()
                     continue
                 if not self.stop.is_set():
-                    self.label.set(f"{event[1]}: {event[2]}%")
+                    self.label.set(f"{chapter}{event[1]}: {event[2]}%")
                 self.stage.pack(fill="x", after=self.total)
                 self.stage.configure(value=event[2])
             elif event[0] == "total":
