@@ -2644,7 +2644,10 @@ class WorkflowTests(SharedTkTestCase):
                              ((today - timedelta(days=6)).isoformat(), today.isoformat()))
             window.set_period(None)
             self.assertEqual((window.start.get(), window.end.get()), ('', ''))
-        self.assertEqual(refresh.call_count, 2)
+            window.nametowidget(window.period['menu']).invoke(1)
+            self.assertEqual(window.period.cget('text'), '期間：近 7 天')
+            self.assertEqual(window.start.get(), (today - timedelta(days=6)).isoformat())
+        self.assertEqual(refresh.call_count, 3)
         table = window.detail_tables['basic']
         self.assertFalse(table.column('field', 'stretch'))
         self.assertTrue(table.column('value', 'stretch'))
@@ -2667,6 +2670,7 @@ class WorkflowTests(SharedTkTestCase):
         totals = lambda: {key: var.get() for key, var in window.total_counts.items()}
         expected = {'runs': '2', 'jobs': '2', 'elapsed': '02:00:00'}
         self.assertEqual(totals(), expected)
+        self.assertIn('全部 2 批 · 完成 2 項 · 累計 02:00:00', window.note.get())
         window.tree.selection_set('run-0')
         window.show_details()
         self.assertEqual(totals(), expected)
