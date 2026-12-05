@@ -157,16 +157,15 @@ class FileImprovementsTests(unittest.TestCase):
         self.assertNotIn(chapter, data[4])
         self.assertIn("部分翻譯", data[5][chapter])
 
-    def test_export_worker_collision_preserves_second_sources_and_work(self):
+    def test_export_collision_preserves_second_sources_and_work(self):
         first = self.chapter("A/Series/Chapter 1")
         second = self.chapter("B/Series/Chapter 1")
         (second / "mask").mkdir()
         (second / "mask/keep.png").write_bytes(b"keep")
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        app.events = comic.queue.Queue()
-        app.export_worker([first, second], str(self.root / "Komga"), True)
-        event = list(app.events.queue)[-1]
-        self.assertEqual((event[1]["created"], event[1]["failed"]), (1, 1))
+        state = {}
+        self.assertEqual(comic_core.export_chapter(first.parent, first, self.root / "Komga", state)[0], "created")
+        with self.assertRaises(ValueError):
+            comic_core.export_chapter(second.parent, second, self.root / "Komga", state)
         self.assertTrue((second / "mask/keep.png").exists())
 
     def test_shared_export_rejects_containing_paths(self):
@@ -343,12 +342,10 @@ class UIImprovementsTests(unittest.TestCase):
     def test_export_options_survive_restart_and_installation_starts_empty(self):
         self.assertEqual(self.app.translation_queue.installation.get(), "")
         self.app.skip_unchanged.set(False)
-        self.app.open_after_export.set(True)
         self.app.save_settings()
         another = tk.Toplevel(self.root)
         app = comic.FileAggregatorApp(another)
         self.assertFalse(app.skip_unchanged.get())
-        self.assertTrue(app.open_after_export.get())
 
     def test_valid_typed_path_is_saved_before_scan(self):
         self.app.base_path.set(str(self.folder))
@@ -362,7 +359,7 @@ class UIImprovementsTests(unittest.TestCase):
         q.add_paths([self.folder / "missing"], "export")
         with mock.patch.object(comic.messagebox, "showerror"):
             self.assertFalse(q.validate())
-            self.assertEqual(self.app.work_tabs.select(), str(self.app.export_tab))
+            self.assertEqual(self.app.work_tabs.select(), str(self.app.settings_tab))
             self.app.komga_path.set(str(self.folder / "Komga"))
             self.assertTrue(q.validate())  # Missing folders fail per job inside the worker.
             q.jobs[0].action = "translate"
@@ -445,8 +442,7 @@ class UIImprovementsTests(unittest.TestCase):
                                              app.translation_queue.total,
                                              app.translation_queue.view_button,
                                              app.enqueue_button, *app.translation_queue.step_buttons.values())),
-                            (app.export_tab, (app.export_selected_button, app.export_all_button, app.cleanup_button)),
-                            (app.settings_tab, (app.translation_queue.controls[0],))):
+                            (app.settings_tab, (app.translation_queue.controls[0], app.komga_entry))):
                         app.work_tabs.select(tab)
                         self.pump(.04)
                         for widget in controls:

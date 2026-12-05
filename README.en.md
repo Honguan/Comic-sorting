@@ -12,7 +12,7 @@
 2. Choose your manga root folder and rescan to load series and chapters.
    Scanning builds an in-memory page-count index shared with the queue. Rescanning or restarting rebuilds it; rescan after adding or removing images externally.
 3. For translation, configure a separately installed BallonsTranslator and its `config/config.json` in Settings. Leave Python blank to use that installation's bundled environment or `.venv`.
-4. For CBZ export, set the output folder in the Komga export tab.
+4. For CBZ export, set the output folder in the Komga export section of Settings. CBZ export runs only through the queue.
 5. Select chapters and an action, add them to the queue, then start.
 
 The EXE includes this tool's dependencies; no separate Python or archive utility is needed. Install BallonsTranslator, its models, and translation services separately. The interface supports Traditional Chinese, English, and Japanese; restart after changing languages.
@@ -21,7 +21,7 @@ The EXE includes this tool's dependencies; no separate Python or archive utility
 
 The Add manga and chapters panel at the top of the main queue is the primary entry point: choose a manga, enter chapter list indices starting at 1, choose translation, export, or cleanup, and click Add to queue. A blank end includes all remaining chapters; adding does not merge or start execution. With several chapters or manga selected in the library, Add to queue adds the selection and the range fields (including the merge window) are disabled; Add selected and double-clicking chapters still work. Merging is a secondary tool available from library Tools or queue Options in a separate window that preserves the selection and range when reopened.
 
-The add form wraps in narrow panes. Options contains Add path and chapter merging. History and Progress open directly from the footer. Actions manages queue items; View provides the full summary and queue expansion/restoration. Common controls wrap when space is limited.
+The add form wraps in narrow panes. Options contains Add path and chapter merging. Actions in the footer manages queue items; View provides stage progress, history, the full summary, and queue expansion/restoration. The Tools menu contains Clean exported caches and the Cloud upload (GCS) window, including manual upload. Common controls wrap when space is limited.
 
 The main summary shows pending and completed items, plus attention counts when needed. View → Queue summary provides full totals and failures. The library shows manga/folder counts; selection details start with names, status, and pages, with full paths, sizes, and timestamps still available by scrolling. Unconfirmed page counts are not displayed as zero.
 
@@ -88,7 +88,7 @@ The **Workflow selector beside Start** shows the current mode. Choose one of fiv
 
 - Keep settings and history when moving the app. Only one Windows instance may use the same settings file; launching again activates the existing window. Close all older versions before switching: they do not enforce this guard. Separate installations can still run independently; do not process the same manga or export directory simultaneously.
 - Removing queue items keeps manga files. Deleting folders through the upper list's context menu moves them to the Windows Recycle Bin.
-- **Completed preprocessing does not authorize cleanup.** Manual Komga export retains `mask`/`inpainted`; use Clean exported caches when needed. Automatic queue cleanup requires CBZ export to be enabled. Every cleanup entry point requires complete translation, a matching export record, unchanged results and CBZ metadata, and a successful archive-content and CRC check. Source or preprocessing files newer than the archive are also retained. Re-export chapters with missing legacy verification records before cleanup.
+- **Completed preprocessing does not authorize cleanup.** Queue export without cleanup retains `mask`/`inpainted`; use Tools → Clean exported caches when needed. Automatic queue cleanup requires CBZ export to be enabled. Every cleanup entry point requires complete translation, a matching export record, unchanged results and CBZ metadata, and a successful archive-content and CRC check. Source or preprocessing files newer than the archive are also retained. Re-export chapters with missing legacy verification records before cleanup.
 - **Removing merge sources and cleaning `mask`/`inpainted` permanently deletes data.** Source removal is off by default and can retain the last chapter. Cleanup still requires confirmation.
 - Types are inferred from names: `Chapter 1` is a single chapter; `Chapter 1-30` is a merged folder. Renaming may affect classification.
 - Invalid settings or state files stop related operations and remain untouched; repair them or restore a backup. Logs may contain paths and translator output, so review them before sharing.

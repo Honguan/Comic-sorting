@@ -290,14 +290,15 @@ class TranslationQueue:
         self.elapsed_label = tk.StringVar(value='00:00:00')
         ttk.Label(elapsed_row, text=tr("本次耗時") + "：").pack(side="left")
         ttk.Label(elapsed_row, textvariable=self.elapsed_label).pack(side="left")
-        self.history_button = ttk.Button(details_row, text=tr("歷史紀錄"), command=self.open_history, width=0)
-        self.progress_button = ttk.Button(details_row, text=tr("進度"), command=self.toggle_progress, width=0)
         self.view_button = ttk.Menubutton(details_row, text=tr("檢視"))
-        self.navigation_buttons = (self.operations_button, self.history_button, self.progress_button, self.view_button)
+        self.navigation_buttons = (self.operations_button, self.view_button)
         self.footer_buttons = (self.workflow_group, self.start_button, self.pause_button, self.stop_button)
         for button in (*self.footer_buttons, self.operations_button):
             button.pack_forget()
         self.view_menu = tk.Menu(self.view_button, tearoff=False)
+        self.view_menu.add_command(label=tr("各階段進度"), command=self.toggle_progress)
+        self.view_menu.add_command(label=tr("歷史紀錄"), command=self.open_history)
+        self.view_menu.add_separator()
         self.view_menu.add_command(label=tr("佇列摘要"), command=lambda: messagebox.showinfo(
             tr("佇列摘要"), self.summary.get().replace("｜", "\n").replace(" | ", "\n")))
         self.view_menu.add_separator()
@@ -659,9 +660,9 @@ class TranslationQueue:
         selection = self.app.folder_tree.selection()
         for button in (self.app.enqueue_button, self.app.aggregate_button, self.app.aggregate_translate_button):
             button.configure(state="normal" if not busy and selection else "disabled")
-        # Library exports and cleanup also write the Komga state file the queue is updating.
-        for button in (self.app.export_selected_button, self.app.export_all_button, self.app.cleanup_button):
-            button.configure(state="disabled" if busy else "normal")
+        # Library cleanup also reads the Komga state file the queue is updating.
+        self.app.tools_menu.entryconfigure(self.app.tools_menu.index(tr("清理已匯出快取")),
+                                           state="disabled" if busy else "normal")
         self.workflow_choice.configure(state="disabled" if busy else "normal")
         for index in range(len(MODES)):
             self.workflow_menu.entryconfigure(index, state="disabled" if busy else "normal")
@@ -1111,17 +1112,20 @@ class TranslationQueue:
             if cleaning and translating and self.cleanup.get() and not self.export.get():
                 raise ValueError(tr("請先勾選匯出 CBZ，再啟用清理"))
             if (exporting or cleaning) and not self.app.komga_path.get().strip():
-                error_tab = self.app.export_tab
+                error_tab = self.app.settings_tab
                 raise ValueError(tr("請設定 Komga 輸出路徑"))
             if exporting:
-                error_tab = self.app.export_tab
+                error_tab = None  # The GCS settings live in their own window.
                 self.app.gcs_upload.queue_config(self.app.komga_path.get())  # Reject a bad bucket before translating.
                 error_tab = self.app.queue_tab
             return True
         except (OSError, ValueError) as error:
             logger.exception("queue_validation_failed")
             messagebox.showerror(tr("佇列設定"), str(error))
-            self.app.work_tabs.select(error_tab)
+            if error_tab is None:
+                self.app.open_gcs()
+            else:
+                self.app.work_tabs.select(error_tab)
             return False
 
     def request_pause(self):

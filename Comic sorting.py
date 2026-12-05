@@ -80,12 +80,10 @@ class FileAggregatorApp:
         self.base_path = tk.StringVar(value=settings.get("manga_path", ""))
         self.komga_path = tk.StringVar(value=settings.get("komga_path", ""))
         self.skip_unchanged = tk.BooleanVar(value=settings.get("skip_unchanged", True) is True)
-        self.open_after_export = tk.BooleanVar(value=settings.get("open_after_export", False) is True)
         self.export_webp = tk.BooleanVar(value=settings.get("export_webp") is True)
         self.remove_sources_after_aggregate = tk.BooleanVar(
             value=settings.get("remove_sources_after_aggregate") is True)
         self.keep_last_source = tk.BooleanVar(value=settings.get("keep_last_source") is not False)
-        self.status_text = tk.StringVar(value=tr("就緒"))
         self.search_text = tk.StringVar()
         self.scan_data = None
         self.search_after = None
@@ -98,7 +96,12 @@ class FileAggregatorApp:
 
         self.build_library_panel()
         self.build_work_tabs()
-        self.gcs_upload = GcsUploadPanel(self, self.export_tab, settings)
+        self.gcs_window = tk.Toplevel(self.root)
+        self.gcs_window.title(tr("雲端上傳（GCS）"))
+        self.gcs_window.geometry(f"{px(720)}x{px(460)}")
+        self.gcs_window.protocol("WM_DELETE_WINDOW", self.gcs_window.withdraw)
+        self.gcs_window.withdraw()
+        self.gcs_upload = GcsUploadPanel(self, self.gcs_window, settings)
 
         self.translation_queue = TranslationQueue(self, settings)
         self.window_grip = ttk.Sizegrip(root)
@@ -143,9 +146,11 @@ class FileAggregatorApp:
         self.search_entry.configure(width=8)
         ttk.Button(search_row, text=tr("清除"), width=0, command=lambda: self.search_text.set("")).pack(side="left", padx=px(4))
         self.library_menu = library_menu = ttk.Menubutton(header, text=tr("工具"))
-        menu = tk.Menu(library_menu, tearoff=False)
+        self.tools_menu = menu = tk.Menu(library_menu, tearoff=False)
         menu.add_command(label=tr("章節整合"), command=self.open_aggregate)
         menu.add_command(label=tr("匯出漫畫名稱"), command=self.export_manga_names)
+        menu.add_command(label=tr("清理已匯出快取"), command=self.confirm_cleanup)
+        menu.add_command(label=tr("雲端上傳（GCS）"), command=self.open_gcs)
         sort_menu = tk.Menu(menu, tearoff=False)
         for field, title in SERIES_SORT_FIELDS.items():
             sort_menu.add_command(label=tr(title), command=lambda key=field: self.sort_by_column(key))
@@ -236,6 +241,10 @@ class FileAggregatorApp:
         self.aggregate_window.deiconify()
         self.aggregate_window.lift()
 
+    def open_gcs(self):
+        self.gcs_window.deiconify()
+        self.gcs_window.lift()
+
 
     def initialize_panes(self, _event):
         self.panes.unbind("<Map>")
@@ -253,10 +262,8 @@ class FileAggregatorApp:
         self.aggregate_window.withdraw()
         self.aggregate_tab = ttk.Frame(self.aggregate_window)
         self.aggregate_tab.pack(fill="both", expand=True)
-        self.export_tab = ttk.Frame(self.work_tabs)
         self.settings_tab = ttk.Frame(self.work_tabs)
         self.work_tabs.add(self.queue_tab, text=tr("主佇列"))
-        self.work_tabs.add(self.export_tab, text=tr("Komga 匯出"))
         self.work_tabs.add(self.settings_tab, text=tr("設定"))
 
         integration = ttk.LabelFrame(self.aggregate_tab, text=tr("章節整合"), padding=px(12))
@@ -293,8 +300,8 @@ class FileAggregatorApp:
         language_choice.bind("<<ComboboxSelected>>", lambda _event: self.save_settings())
         ttk.Label(language_row, text=tr("重啟後套用")).pack(anchor="w")
 
-        export = ttk.LabelFrame(self.export_tab, text=tr("Komga 匯出"), padding=px(8))
-        export.pack(fill="x", padx=px(10), pady=px(6))
+        export = ttk.LabelFrame(self.settings_tab, text=tr("Komga 匯出"), padding=px(8))
+        export.pack(fill="x", padx=px(8), pady=px(0, 8))
         komga_row = ttk.Frame(export)
         komga_row.pack(fill="x")
         ttk.Label(komga_row, text=tr("Komga 輸出路徑：")).pack(side="left")
@@ -303,33 +310,12 @@ class FileAggregatorApp:
         self.browse_komga_button = ttk.Button(
             komga_row, text=tr("瀏覽"), command=self.browse_komga)
         self.browse_komga_button.pack(side="left", padx=px(6, 0))
-        options = ttk.Frame(export)
-        options.pack(fill="x", pady=px(6))
         self.skip_checkbox = ttk.Checkbutton(
-            options, text=tr("已存在且來源未變更時跳過"), variable=self.skip_unchanged, command=self.save_settings)
-        self.skip_checkbox.pack(side="left")
-        self.open_checkbox = ttk.Checkbutton(
-            options, text=tr("匯出完成後開啟輸出資料夾"), variable=self.open_after_export, command=self.save_settings)
-        self.open_checkbox.pack(side="left", padx=px(12))
+            export, text=tr("已存在且來源未變更時跳過"), variable=self.skip_unchanged, command=self.save_settings)
+        self.skip_checkbox.pack(anchor="w", pady=px(6, 0))
         self.webp_checkbox = ttk.Checkbutton(
             export, text=tr("PNG/JPG 轉成 WebP"), variable=self.export_webp, command=self.save_settings)
-        self.webp_checkbox.pack(anchor="w", after=options)
-        buttons = ttk.Frame(export)
-        buttons.pack(fill="x")
-        self.export_selected_button = ttk.Button(buttons, text=tr("匯出選取項目"), style="Accent.TButton",
-                                                 command=self.export_selected)
-        self.export_selected_button.pack(side="left")
-        self.export_all_button = ttk.Button(buttons, text=tr("匯出所有已翻譯項目"), command=self.export_all)
-        self.export_all_button.pack(side="left", padx=px(6))
-        # Cleanup deletes cache folders, so it sits on its own row apart from the export actions.
-        self.cleanup_button = ttk.Button(
-            export, text=tr("清理已匯出快取"), command=self.confirm_cleanup)
-        self.cleanup_button.pack(anchor="w", pady=px(6, 0))
-        self.progress = ttk.Progressbar(export, mode="determinate")
-        self.progress.pack(fill="x", pady=px(8, 2))
-        self.status_label = ttk.Label(export, textvariable=self.status_text)
-        self.status_label.pack(anchor="w", pady=px(6, 0))
-        self.progress.pack_forget()
+        self.webp_checkbox.pack(anchor="w")
 
     def remember_window_size(self, event):
         if event.widget != self.root:
@@ -349,7 +335,6 @@ class FileAggregatorApp:
                 "remove_sources_after_aggregate": self.remove_sources_after_aggregate.get(),
                 "keep_last_source": self.keep_last_source.get(),
                 "skip_unchanged": self.skip_unchanged.get(),
-                "open_after_export": self.open_after_export.get(),
                 "export_webp": self.export_webp.get(),
                 "series_sort": self.series_sort,
                 "series_sort_descending": self.series_sort_descending,
@@ -473,10 +458,7 @@ class FileAggregatorApp:
                        self.aggregate_button,
                        self.aggregate_start_entry, self.aggregate_end_entry, self.aggregate_translate_button,
                        self.remove_sources_checkbox, self.keep_last_source_checkbox,
-                       self.komga_entry, self.browse_komga_button,
-                       self.skip_checkbox, self.open_checkbox,
-                       self.export_selected_button, self.export_all_button,
-                       self.cleanup_button):
+                       self.komga_entry, self.browse_komga_button, self.skip_checkbox):
             widget.configure(state=state)
         if hasattr(self, "translation_queue"):
             self.translation_queue.update_controls()
@@ -495,14 +477,6 @@ class FileAggregatorApp:
     def hide_scan_progress(self):
         self.scan_progress.stop()
         self.scan_progress.pack_forget()
-
-    def show_export_progress(self, mode):
-        self.progress.configure(mode=mode, value=0)
-        self.progress.pack(fill="x", pady=px(8, 2), before=self.status_label)
-
-    def hide_export_progress(self):
-        self.progress.stop()
-        self.progress.pack_forget()
 
     def scan_worker(self, base):
         try:
@@ -956,90 +930,6 @@ class FileAggregatorApp:
             messagebox.showinfo(tr("完成"), summary)
         self.load_folders()
 
-    def export_selected(self):
-        selected = self.selected_chapters()
-        if not selected:
-            messagebox.showwarning(tr("警告"), tr("請先選擇父系列或章節"))
-            return
-        ready = [path for path in selected if path in self.ready_chapters]
-        if not ready:
-            messagebox.showinfo(tr("Komga 匯出"), tr("選取項目沒有可匯出的翻譯結果"))
-            return
-        self.start_export(ready)
-
-    def export_all(self):
-        chapters = [path for path, _, _ in self.folders
-                    if Path(path) in self.ready_chapters]
-        if not chapters:
-            messagebox.showinfo(tr("Komga 匯出"), tr("沒有可匯出的翻譯結果"))
-            return
-        self.start_export(chapters)
-
-    def start_export(self, chapters):
-        if getattr(self, "manga_busy", False) or getattr(getattr(self, "translation_queue", None), "running", False):
-            return
-        if not self.source_is_current():
-            return
-        source_root = Path(self.base_path.get())
-        output_root = Path(self.komga_path.get())
-        if not source_root.is_dir() or not self.komga_path.get().strip():
-            messagebox.showwarning(tr("警告"), tr("請確認漫畫與 Komga 路徑"))
-            return
-        if (output_root.resolve().is_relative_to(source_root.resolve())
-                or source_root.resolve().is_relative_to(output_root.resolve())):
-            messagebox.showwarning(tr("警告"), tr("匯出與漫畫路徑不可互相包含"))
-            return
-        if not self.save_settings():
-            return
-        self.work_tabs.select(self.export_tab)
-        self.set_manga_busy(True)
-        self.show_export_progress("determinate")
-        self.progress.configure(maximum=1)
-        self.status_text.set(tr("準備匯出…"))
-        options = (self.komga_path.get(), self.skip_unchanged.get(), self.export_webp.get())
-        threading.Thread(target=self.export_worker, args=(chapters, *options), daemon=True).start()
-        self.root.after(50, self.poll_events)
-
-    def export_worker(self, chapters, komga_path, skip_unchanged, webp=False):
-        logger.info("export_start chapters=%s output=%s skip_unchanged=%s webp=%s", len(chapters), komga_path, skip_unchanged, webp)
-        root = Path(komga_path)
-        state_file = root / ".comic-sorting-state.json"
-        counts = {"created": 0, "updated": 0, "skipped": 0, "failed": 0}
-        try:
-            state = load_json(state_file, {}, strict=True)
-        except ValueError as error:
-            logger.exception("export_state_read_failed path=%s", state_file)
-            counts["failed"] = len(chapters)
-            self.events.put(("done", counts, [str(error)], str(root), None))
-            return
-        errors = []
-        output_folders = set()
-        for chapter in chapters:
-            chapter = Path(chapter)
-            name = chapter.name
-            try:
-                action, output = export_chapter(
-                    chapter.parent, chapter, root, state, skip_unchanged,
-                    lambda current, total, chapter_name=name: self.events.put(
-                        ("progress", chapter_name, current, total)), webp)
-                counts[action] += 1
-                output_folders.add(output.parent)
-                logger.info("export_%s source=%s output=%s", action, chapter, output)
-                self.events.put(("chapter", action, name))
-            except Exception as error:
-                logger.exception("export_failed source=%s", chapter)
-                counts["failed"] += 1
-                errors.append(f"{name}: {error}")
-                self.events.put(("chapter", "failed", name))
-        try:
-            save_json(state_file, state)
-        except Exception as error:
-            logger.exception("export_state_save_failed path=%s", state_file)
-            errors.append(tr("狀態檔: {0}").format(error))
-        output_folder = output_folders.pop() if len(output_folders) == 1 else root
-        logger.info("export_end counts=%s errors=%s", counts, errors)
-        self.events.put(("done", counts, errors, str(output_folder), None))
-
     def confirm_cleanup(self):
         if self.manga_busy or self.translation_queue.running:
             return
@@ -1053,7 +943,7 @@ class FileAggregatorApp:
         output = self.komga_path.get().strip()
         if not output or not Path(output).is_dir():
             messagebox.showwarning(tr("清理已匯出快取"), tr("請設定 Komga 輸出路徑"), parent=self.root)
-            self.work_tabs.select(self.export_tab)
+            self.work_tabs.select(self.settings_tab)
             return
         if not messagebox.askyesno(
                 tr("確認清理"),
@@ -1061,9 +951,9 @@ class FileAggregatorApp:
                 + self.translation_queue.extra_cleanup_text() + "\n\n" + str(root.resolve()), parent=self.root):
             return
         self.set_manga_busy(True)
-        self.show_export_progress("indeterminate")
-        self.progress.start(12)
-        self.status_text.set(tr("正在清理 mask / inpainted…"))
+        self.show_scan_progress("indeterminate")
+        self.scan_progress.start(12)
+        self.scan_status_text.set(tr("正在清理 mask / inpainted…"))
         threading.Thread(target=self.cleanup_worker, args=(
             root, output, self.translation_queue.cleanup_result.get(), self.translation_queue.remove_series.get()),
             daemon=True).start()
@@ -1096,24 +986,15 @@ class FileAggregatorApp:
                 event = self.events.get_nowait()
             except queue.Empty:
                 break
-            if event[0] == "progress":
-                _, chapter, current, total = event
-                self.progress.configure(maximum=total, value=current)
-                self.status_text.set(tr("正在處理：{0} — {1} / {2}").format(chapter, current, total))
-            elif event[0] == "chapter":
-                _, action, chapter = event
-                action_label = {"created": tr("新增"), "updated": tr("更新"),
-                                "skipped": tr("跳過"), "failed": tr("失敗")}[action]
-                self.status_text.set(f"[{action_label}] {chapter}")
-            elif event[0] in ("folder_deleted", "folder_delete_error"):
+            if event[0] in ("folder_deleted", "folder_delete_error"):
                 self.hide_scan_progress()
                 if event[0] == "folder_deleted":
                     q = self.translation_queue
                     q.jobs = [job for job in q.jobs if not job.path.is_relative_to(event[1])]
                     q.changed()
-                    self.status_text.set(tr("已移至資源回收筒：{0}").format(event[1]))
+                    self.scan_status_text.set(tr("已移至資源回收筒：{0}").format(event[1]))
                 else:
-                    self.status_text.set(tr("移至資源回收筒失敗"))
+                    self.scan_status_text.set(tr("移至資源回收筒失敗"))
                     messagebox.showerror(tr("移至資源回收筒失敗"), f"{event[1]}\n\n{event[2]}", parent=self.root)
                 done = True
                 rescan = True
@@ -1125,8 +1006,8 @@ class FileAggregatorApp:
                     summary += "\n" + tr("已將 {0} 部完成的作品移至資源回收筒").format(series_removed)
                 if series_kept:
                     summary += "\n" + tr("保留 {0} 部未完成的作品；原因見紀錄：{1}").format(series_kept, log_path())
-                self.hide_export_progress()
-                self.status_text.set(summary)
+                self.hide_scan_progress()
+                self.scan_status_text.set(summary)
                 self.notify_operation(tr("清理完成（含錯誤）") if errors else tr("清理完成"),
                                       self.base_path.get() + "\n" + summary + "\n" + "\n".join(errors), bool(errors))
                 if errors:
@@ -1136,33 +1017,11 @@ class FileAggregatorApp:
                 done = True
                 rescan = removed > 0
             elif event[0] == "cleanup_error":
-                self.hide_export_progress()
-                self.status_text.set(tr("清理失敗"))
+                self.hide_scan_progress()
+                self.scan_status_text.set(tr("清理失敗"))
                 self.notify_operation(tr("清理失敗"), f"{self.base_path.get()}\n{event[1]}", True)
                 messagebox.showerror(tr("清理失敗"), str(event[1]))
                 done = True
-            else:
-                _, counts, errors, output_folder, cleanup = event
-                self.hide_export_progress()
-                summary = (tr("新增：{0}  更新：{1}  跳過：{2}  失敗：{3}").format(counts['created'], counts['updated'], counts['skipped'], counts['failed']))
-                if cleanup:
-                    summary += tr("  清理：{0} 個資料夾／{1} 個項目").format(cleanup[0], cleanup[1])
-                self.status_text.set(summary)
-                self.notify_operation(tr("Komga 匯出完成（含錯誤）") if errors else tr("Komga 匯出完成"),
-                                      str(output_folder) + "\n" + summary + "\n" + "\n".join(errors),
-                                      bool(errors or counts['failed']))
-                if errors:
-                    messagebox.showerror(tr("Komga 匯出完成（含錯誤）"), summary + "\n\n" + "\n".join(errors))
-                else:
-                    messagebox.showinfo(tr("Komga 匯出完成"), summary)
-                if self.open_after_export.get() and Path(output_folder).is_dir():
-                    try:
-                        os.startfile(output_folder)
-                    except OSError as error:
-                        logger.exception("export_result_open_failed path=%s", output_folder)
-                        messagebox.showwarning(tr("無法開啟結果位置"), f"{output_folder}\n\n{error}")
-                done = True
-                rescan = bool(cleanup and cleanup[1])
         if done:
             self.set_manga_busy(False)
             if rescan:

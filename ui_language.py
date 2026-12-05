@@ -807,6 +807,7 @@ TRANSLATIONS.update({
     '雲端未回傳上傳工作階段': {'en': 'Cloud Storage did not return an upload session.', 'ja': 'Cloud Storage がアップロードセッションを返しませんでした。'},
     '{0} 個檔案可處理，{1} 個 30 分鐘內有修改，暫不上傳': {'en': '{0} files ready; {1} modified within 30 minutes are skipped for now.', 'ja': '{0} 件を処理対象、30 分以内に変更された {1} 件は今回スキップします。'},
     '尚未上傳': {'en': 'Not uploaded yet', 'ja': '未アップロード'},
+    '雲端上傳（GCS）': {'en': 'Cloud upload (GCS)', 'ja': 'クラウドアップロード（GCS）'},
     '雲端上傳（Google Cloud Storage）': {'en': 'Cloud upload (Google Cloud Storage)', 'ja': 'クラウドアップロード（Google Cloud Storage）'},
     'Bucket 名稱': {'en': 'Bucket name', 'ja': 'バケット名'},
     '前綴（選填）': {'en': 'Prefix (optional)', 'ja': 'プレフィックス（任意）'},

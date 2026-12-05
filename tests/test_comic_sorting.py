@@ -101,7 +101,7 @@ class ComicSortingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     comic.load_json(path, {}, strict=True)
 
-    def test_bad_export_state_blocks_both_export_routes_without_deleting_data(self):
+    def test_bad_export_state_blocks_queue_export_without_deleting_data(self):
         import threading
         from queue_worker import Job, run_jobs
         with tempfile.TemporaryDirectory() as temp:
@@ -112,28 +112,18 @@ class ComicSortingTests(unittest.TestCase):
             sentinel = chapter / 'mask' / 'keep.png'
             state = output / '.comic-sorting-state.json'
             for data in ('{broken', '[]'):
-                for route in ('manual', 'queue'):
-                    with self.subTest(data=data, route=route):
-                        state.write_text(data)
-                        archive.write_bytes(b'original archive')
-                        sentinel.write_bytes(b'keep')
-                        if route == 'manual':
-                            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-                            app.events = comic.queue.Queue()
-                            app.export_worker([chapter], str(output), False)
-                            event = app.events.get_nowait()
-                            self.assertEqual(event[0], 'done')
-                            self.assertEqual(event[1]['failed'], 1)
-                            self.assertTrue(event[2])
-                        else:
-                            events = []
-                            run_jobs([Job(chapter, 'export'), Job(chapter, 'cleanup')], {},
-                                     str(output), False, threading.Event(), events.append)
-                            self.assertEqual([e[2] for e in events if e[0] == 'status'],
-                                             ['running', 'failed', 'blocked'])
-                        self.assertEqual(state.read_text(), data)
-                        self.assertEqual(archive.read_bytes(), b'original archive')
-                        self.assertEqual(sentinel.read_bytes(), b'keep')
+                with self.subTest(data=data):
+                    state.write_text(data)
+                    archive.write_bytes(b'original archive')
+                    sentinel.write_bytes(b'keep')
+                    events = []
+                    run_jobs([Job(chapter, 'export'), Job(chapter, 'cleanup')], {},
+                             str(output), False, threading.Event(), events.append)
+                    self.assertEqual([e[2] for e in events if e[0] == 'status'],
+                                     ['running', 'failed', 'blocked'])
+                    self.assertEqual(state.read_text(), data)
+                    self.assertEqual(archive.read_bytes(), b'original archive')
+                    self.assertEqual(sentinel.read_bytes(), b'keep')
 
     def test_settings_save_failure_is_reported(self):
         app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
@@ -142,7 +132,7 @@ class ComicSortingTests(unittest.TestCase):
         app.komga_path = value("komga")
         app.remove_sources_after_aggregate = value(False)
         app.keep_last_source = value(True)
-        app.skip_unchanged, app.open_after_export = value(True), value(False)
+        app.skip_unchanged = value(True)
         app.export_webp = value(False)
         app.series_sort, app.series_sort_descending = "updated", True
         app.window_size, app.window_maximized = None, False
@@ -159,7 +149,7 @@ class ComicSortingTests(unittest.TestCase):
             app.komga_path = value("komga")
             app.remove_sources_after_aggregate = value(True)
             app.keep_last_source = value(False)
-            app.skip_unchanged, app.open_after_export = value(True), value(False)
+            app.skip_unchanged = value(True)
             app.export_webp = value(False)
             app.series_sort, app.series_sort_descending = "updated", True
             app.window_size, app.window_maximized = None, False
@@ -195,10 +185,8 @@ class ComicSortingTests(unittest.TestCase):
             (chapter / "inpainted").mkdir()
             (chapter / "inpainted" / "1.png").write_bytes(b"inpainted")
             output_root = root / "Komga"
-            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-            app.events = comic.queue.Queue()
 
-            app.export_worker([str(chapter)], str(output_root), True)
+            comic.export_chapter(chapter.parent, chapter, output_root, {})
 
             self.assertTrue((output_root / "Killer Shark" / "Chapter 10-42.cbz").is_file())
             self.assertTrue((chapter / "mask" / "1.png").is_file())
@@ -242,10 +230,9 @@ class ComicSortingTests(unittest.TestCase):
             mask = chapter / "mask"
             mask.mkdir(parents=True)
             (mask / "1.png").write_bytes(b"mask")
-            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-            app.events = comic.queue.Queue()
 
-            app.export_worker([chapter], root / "Komga", True)
+            with self.assertRaises(ValueError):
+                comic.export_chapter(chapter.parent, chapter, root / "Komga", {})
 
             self.assertTrue((mask / "1.png").is_file())
 
@@ -259,30 +246,14 @@ class ComicSortingTests(unittest.TestCase):
             for chapter in (selected, unselected):
                 (chapter / "mask").mkdir(parents=True, exist_ok=True)
                 (chapter / "mask" / "1.png").write_bytes(b"mask")
-            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-            app.events = comic.queue.Queue()
-
-            app.export_worker([selected], root / "Komga", True)
+            state = {}
+            comic.export_chapter(selected.parent, selected, root / "Komga", state)
+            comic.save_json(root / "Komga" / ".comic-sorting-state.json", state)
 
             self.assertTrue((selected / "mask" / "1.png").is_file())
             self.assertTrue((unselected / "mask" / "1.png").is_file())
             self.assertEqual(comic.clear_work_folders(selected, root / "Komga"), (1, 1, []))
             self.assertTrue((unselected / "mask" / "1.png").is_file())
-
-    def test_export_rejects_output_inside_source(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-            value = lambda path: type("Value", (), {"get": lambda self: str(path)})()
-            app.base_path = value(root)
-            app.scan_data = None
-            app.komga_path = value(root / "Komga")
-
-            with mock.patch.object(comic.messagebox, "showwarning") as warning:
-                app.start_export([])
-
-            warning.assert_called_once_with(
-                "警告", "匯出與漫畫路徑不可互相包含")
 
     def test_parallel_atomic_writes_keep_complete_outputs_and_unrelated_temp_files(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -654,21 +625,14 @@ class ComicSortingTests(unittest.TestCase):
 
         app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
         app.scan_progress = Progress()
-        app.progress = Progress()
         app.scan_status_label = object()
-        app.status_label = object()
 
         app.show_scan_progress("indeterminate")
-        app.show_export_progress("determinate")
         self.assertTrue(app.scan_progress.visible)
-        self.assertTrue(app.progress.visible)
 
         app.hide_scan_progress()
-        app.hide_export_progress()
         self.assertFalse(app.scan_progress.visible)
-        self.assertFalse(app.progress.visible)
         self.assertTrue(app.scan_progress.stopped)
-        self.assertTrue(app.progress.stopped)
 
 
 if __name__ == "__main__":
