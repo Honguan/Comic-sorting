@@ -1,3 +1,4 @@
+import contextlib
 import tempfile
 import threading
 import time
@@ -9,11 +10,56 @@ from unittest import mock
 from test_comic_sorting import comic
 from queue_worker import Job
 import ui_theme
+from tk_wait import wait_until
 
 
 def detail_values(window):
     return "\n".join(str(value) for table in window.detail_tables.values()
                      for item in table.get_children() for value in table.item(item, 'values'))
+
+
+class ThemeTests(unittest.TestCase):
+    """Theme checks need only a themed Tk root, not the whole application window."""
+
+    def setUp(self):
+        self.root = tk.Tk()
+        self.root.withdraw()
+        ui_theme.apply_theme(self.root)
+        self.addCleanup(self.root.destroy)
+
+    def test_button_hover_press_and_disabled_feedback(self):
+        style = tk.ttk.Style(self.root)
+        for name in ('TButton', 'Accent.TButton'):
+            button = tk.ttk.Button(self.root, style=name)
+            button.event_generate('<Enter>')
+            self.assertTrue(button.instate(['active']))
+            normal = style.lookup(name, 'background')
+            hover = style.lookup(name, 'background', ('active',))
+            pressed = style.lookup(name, 'background', ('active', 'pressed'))
+            self.assertEqual(len({normal, hover, pressed}), 3)
+            button.event_generate('<Leave>')
+            self.assertFalse(button.instate(['active']))
+            self.assertEqual(style.lookup(name, 'background', ('disabled', 'active')),
+                             style.lookup(name, 'background', ('disabled',)))
+            called = mock.Mock()
+            button.configure(command=called, state='disabled')
+            button.invoke()
+            called.assert_not_called()
+            button.destroy()
+
+    def test_bundled_iansui_font_registers_and_is_used(self):
+        self.assertTrue(ui_theme.FONT_PATH.is_file())
+        self.assertGreater(ui_theme.load_bundled_font(), 0)
+        family = tk.font.nametofont('TkDefaultFont', root=self.root).cget('family')
+        self.assertIn(family, ('芫荽', 'Iansui'))
+
+    def test_checkbuttons_use_check_mark_images_not_clam_cross(self):
+        style = tk.ttk.Style(self.root)
+        self.assertIn('Check.indicator', str(style.layout('TCheckbutton')))
+        self.assertNotIn('Checkbutton.indicator', str(style.layout('TCheckbutton')))
+        images = self.root._checkbox_images
+        self.assertEqual(len({str(image) for image in images.values()}), len(images))
+        self.assertEqual(images['on'].width(), images['off'].width())
 
 
 class WorkflowTests(unittest.TestCase):
@@ -177,32 +223,6 @@ class WorkflowTests(unittest.TestCase):
             info.assert_called_once()
             self.assertFalse(app.manga_busy)
 
-    def test_button_hover_press_and_disabled_feedback(self):
-        style = tk.ttk.Style(self.root)
-        for name in ('TButton', 'Accent.TButton'):
-            button = tk.ttk.Button(self.root, style=name)
-            button.event_generate('<Enter>')
-            self.assertTrue(button.instate(['active']))
-            normal = style.lookup(name, 'background')
-            hover = style.lookup(name, 'background', ('active',))
-            pressed = style.lookup(name, 'background', ('active', 'pressed'))
-            self.assertEqual(len({normal, hover, pressed}), 3)
-            button.event_generate('<Leave>')
-            self.assertFalse(button.instate(['active']))
-            self.assertEqual(style.lookup(name, 'background', ('disabled', 'active')),
-                             style.lookup(name, 'background', ('disabled',)))
-            called = mock.Mock()
-            button.configure(command=called, state='disabled')
-            button.invoke()
-            called.assert_not_called()
-            button.destroy()
-
-    def test_bundled_iansui_font_registers_and_is_used(self):
-        self.assertTrue(ui_theme.FONT_PATH.is_file())
-        self.assertGreater(ui_theme.load_bundled_font(), 0)
-        family = tk.font.nametofont('TkDefaultFont', root=self.root).cget('family')
-        self.assertIn(family, ('芫荽', 'Iansui'))
-
     def test_horizontal_scrollbars_show_only_when_lists_overflow(self):
         self.root.geometry('1024x780')
         self.root.deiconify()
@@ -243,14 +263,6 @@ class WorkflowTests(unittest.TestCase):
             tree.event_generate('<Leave>')
             self.assertIsNone(tip.tip)
             self.assertIsNone(tip.item)
-
-    def test_checkbuttons_use_check_mark_images_not_clam_cross(self):
-        style = tk.ttk.Style(self.root)
-        self.assertIn('Check.indicator', str(style.layout('TCheckbutton')))
-        self.assertNotIn('Checkbutton.indicator', str(style.layout('TCheckbutton')))
-        images = self.root._checkbox_images
-        self.assertEqual(len({str(image) for image in images.values()}), len(images))
-        self.assertEqual(images['on'].width(), images['off'].width())
 
     def test_retry_failures_selects_only_failed_and_warning_without_starting(self):
         q = self.app.translation_queue
@@ -293,11 +305,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(q.running)
 
     def wait_counts(self, q):
-        deadline = time.monotonic() + 3
-        while q.counting and time.monotonic() < deadline:
-            self.root.update()
-            time.sleep(.01)
-        self.assertFalse(q.counting)
+        wait_until(self.root, lambda: not q.counting, 3, 'not q.counting')
 
     def test_failed_scan_restores_visible_source_and_blocks_edited_path(self):
         chapter = self.chapter('Chapter 1')
@@ -332,11 +340,7 @@ class WorkflowTests(unittest.TestCase):
                     mock.patch.object(self.app, 'save_settings', side_effect=settings), mock.patch.object(q, 'save_history', side_effect=history), \
                     mock.patch('queue_worker.clear_work_folders', return_value=(0, 0, [])) as clean:
                 q.start()
-                deadline = time.monotonic() + 4
-                while q.running and time.monotonic() < deadline:
-                    self.root.update()
-                    time.sleep(.01)
-                self.assertFalse(q.running)
+                wait_until(self.root, lambda: not q.running, 4, 'not q.running')
                 self.assertTrue(q.stop.is_set())
                 self.assertEqual(clean.call_count, 1)
                 self.assertEqual([j.status for j in q.jobs], ['done', 'pending'])
@@ -415,6 +419,34 @@ class WorkflowTests(unittest.TestCase):
         q.add_paths([path], 'translate')
         self.wait_counts(q)
         self.assertEqual(q.count_cache[path], 2)
+
+    @contextlib.contextmanager
+    def fake_sash_clock(self):
+        """Drive the sash animation with a fake clock and captured after() callbacks, so no test waits in real time."""
+        q = self.app.translation_queue
+        clock, callbacks, handles = [100.0], {}, iter(range(10000))
+
+        def schedule(_delay, callback):
+            handle = str(next(handles))
+            callbacks[handle] = callback
+            return handle
+
+        def advance(seconds=.016):
+            clock[0] += seconds
+            callbacks.pop(q.sash_after)()
+            self.root.update_idletasks()  # Layout only: per-frame redraws made these tests slow.
+
+        def finish():
+            for _ in range(200):
+                if q.sash_after is None:
+                    return
+                advance(.05)  # The damped step is exact for any frame length; long frames settle in fewer redraws.
+            self.fail('sash animation did not settle')
+
+        with mock.patch('translation_queue.time.monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(self.root, 'after', side_effect=schedule), \
+                mock.patch.object(self.root, 'after_cancel', side_effect=lambda handle: callbacks.pop(handle, None)):
+            yield advance, finish
 
     def chapter(self, name):
         path = self.folder / "Comics" / "Series" / name
@@ -769,10 +801,7 @@ class WorkflowTests(unittest.TestCase):
                 q.search.set(term)
             render.assert_not_called()
             self.assertIsNotNone(q.search_after)
-            deadline = time.monotonic() + 1
-            while q.search_after is not None and time.monotonic() < deadline:
-                self.root.update()
-                time.sleep(.01)
+            wait_until(self.root, lambda: q.search_after is None, 1, 'q.search_after is None')
             self.assertEqual(render.call_count, 1)
         q.tree.selection_set(str(id(q.jobs[0])))
         q.search.set('Chapter 2')
@@ -1235,10 +1264,7 @@ class WorkflowTests(unittest.TestCase):
         parent = self.app.folder_tree.get_children()[0]
         self.assertTrue(self.app.folder_tree.item(parent, "open"))
         self.app.search_text.set("Chapter 1")
-        deadline = time.monotonic() + 1
-        while self.app.search_after is not None and time.monotonic() < deadline:
-            self.root.update()
-            time.sleep(.01)
+        wait_until(self.root, lambda: self.app.search_after is None, 1, 'self.app.search_after is None')
         parent = self.app.folder_tree.get_children()[0]
         self.app.folder_tree.selection_set(parent)
         self.assertEqual(self.app.selected_chapters(), [first])
@@ -1322,11 +1348,7 @@ class WorkflowTests(unittest.TestCase):
         self.app.komga_path.set(str(self.folder / "Komga"))
         q.clear_selection()
         q.start()
-        deadline = time.monotonic() + 5
-        while q.running and time.monotonic() < deadline:
-            self.root.update()
-            time.sleep(.01)
-        self.assertFalse(q.running)
+        wait_until(self.root, lambda: not q.running, 5, 'not q.running')
         self.assertTrue((self.folder / "Komga/Series/Chapter 1.cbz").is_file())
         self.assertFalse((self.folder / "Komga/Series/Chapter 2.cbz").exists())
         self.assertEqual([j.status for j in q.jobs], ["done", "done"])
@@ -1511,11 +1533,7 @@ class WorkflowTests(unittest.TestCase):
             self.root.update()
             self.assertEqual(n.pending, 1)
             release.set()
-            deadline = time.monotonic() + 3
-            while n.pending and time.monotonic() < deadline:
-                self.root.update()
-                time.sleep(.01)
-            self.assertEqual(n.pending, 0)
+            wait_until(self.root, lambda: not n.pending, 3, 'not n.pending')
             self.assertIn('NTFY_CLOUDFLARE_1010', n.status.get())
             self.assertIn('Cloudflare 阻擋用戶端', n.status.get())
             self.assertFalse(self.app.translation_queue.stop.is_set())
@@ -1671,11 +1689,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(tree.selection(), (item,))
 
         def wait_for_idle():
-            deadline = time.monotonic() + 5
-            while self.app.manga_busy and time.monotonic() < deadline:
-                self.root.update()
-                time.sleep(.01)
-            self.assertFalse(self.app.manga_busy)
+            wait_until(self.root, lambda: not self.app.manga_busy, 5, 'not self.app.manga_busy')
 
         tree.selection_set(*self.app.tree_items)
         right_click(second)
@@ -2138,19 +2152,7 @@ class WorkflowTests(unittest.TestCase):
         q, panes = self.app.translation_queue, self.app.panes
         panes.sashpos(0, 300)
         self.root.update()
-        clock, callbacks, handles = [100.0], {}, iter(range(10000))
-        def schedule(_delay, callback):
-            handle = str(next(handles))
-            callbacks[handle] = callback
-            return handle
-        def advance(seconds):
-            clock[0] += seconds
-            callback = callbacks.pop(q.sash_after)
-            callback()
-            self.root.update()
-        with mock.patch('translation_queue.time.monotonic', side_effect=lambda: clock[0]), \
-                mock.patch.object(self.root, 'after', side_effect=schedule), \
-                mock.patch.object(self.root, 'after_cancel', side_effect=lambda handle: callbacks.pop(handle, None)):
+        with self.fake_sash_clock() as (advance, finish):
             q.animate_sash(0)
             advance(.06)
             before = panes.sashpos(0)
@@ -2160,11 +2162,7 @@ class WorkflowTests(unittest.TestCase):
             ratio = 300 / panes.winfo_width()
             self.root.geometry('900x700')
             self.root.update()
-            for _ in range(100):
-                if q.sash_after is None:
-                    break
-                advance(.016)
-            self.assertIsNone(q.sash_after)
+            finish()
             self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.002)
 
     def test_zoom_defers_column_and_wrapping_reflow(self):
@@ -2178,28 +2176,14 @@ class WorkflowTests(unittest.TestCase):
         self.root.update()
         q = self.app.translation_queue
         height = self.app.folder_details_label.winfo_reqheight()
-        clock, callbacks, handles = [100.0], {}, iter(range(10000))
-        def schedule(_delay, callback):
-            handle = str(next(handles))
-            callbacks[handle] = callback
-            return handle
         with mock.patch.object(q.tree, 'column', wraps=q.tree.column) as columns, \
-                mock.patch('translation_queue.time.monotonic', side_effect=lambda: clock[0]), \
-                mock.patch.object(self.root, 'after', side_effect=schedule):
+                self.fake_sash_clock() as (advance, finish):
             q.toggle_queue_size()
-            clock[0] += .06
-            callbacks.pop(q.sash_after)()
-            self.root.update()
+            advance(.06)
             self.assertIsNotNone(q.sash_after)
             self.assertFalse(any('width' in call.kwargs for call in columns.call_args_list))
             self.assertEqual(self.app.folder_details_label.winfo_reqheight(), height)
-            for _ in range(100):
-                if q.sash_after is None:
-                    break
-                clock[0] += .016
-                callbacks.pop(q.sash_after)()
-                self.root.update()
-            self.assertIsNone(q.sash_after)
+            finish()
             self.assertTrue(any('width' in call.kwargs for call in columns.call_args_list))
 
     def test_queue_can_expand_restore_and_resize_with_progress_open(self):
@@ -2211,35 +2195,29 @@ class WorkflowTests(unittest.TestCase):
         self.root.update()
         before = q.tree.winfo_width()
         ratio = panes.sashpos(0) / panes.winfo_width()
-        def finish_animation():
-            deadline = time.monotonic() + 1
-            while q.sash_after is not None and time.monotonic() < deadline:
-                self.root.update()
-                time.sleep(.01)
-            self.assertIsNone(q.sash_after)
-        q.toggle_queue_size()
-        self.assertIsNotNone(q.sash_after)
-        finish_animation()
-        self.assertEqual(panes.sashpos(0), 0)
-        self.assertGreater(q.tree.winfo_width(), before)
-        for toggle in (q.toggle_progress,):
-            toggle()
+        with self.fake_sash_clock() as (advance, finish):
+            q.toggle_queue_size()
+            self.assertIsNotNone(q.sash_after)
+            finish()
+            self.assertEqual(panes.sashpos(0), 0)
+            self.assertGreater(q.tree.winfo_width(), before)
+            q.toggle_progress()
             self.root.update()
             self.assertEqual(panes.sashpos(0), 0)
             self.assertTrue(q.tree.winfo_ismapped())
-            toggle()
-        self.root.geometry('900x700')
-        self.root.update()
-        self.assertEqual(panes.sashpos(0), 0)
-        q.toggle_queue_size()
-        finish_animation()
-        self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.01)
-        # Rapid reversal resumes from the current frame and restores the same ratio.
-        q.toggle_queue_size()
-        self.root.update()
-        q.toggle_queue_size()
-        finish_animation()
-        self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.01)
+            q.toggle_progress()
+            self.root.geometry('900x700')
+            self.root.update()
+            self.assertEqual(panes.sashpos(0), 0)
+            q.toggle_queue_size()
+            finish()
+            self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.01)
+            # Rapid reversal resumes from the current frame and restores the same ratio.
+            q.toggle_queue_size()
+            advance()
+            q.toggle_queue_size()
+            finish()
+            self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.01)
         panes.sashpos(0, 200)
         self.root.update()
         self.assertEqual(panes.sashpos(0), 200)
@@ -2398,10 +2376,8 @@ class WorkflowTests(unittest.TestCase):
             try:
                 self.app.base_path.set(str(self.folder / 'lib'))
                 self.app.load_folders()
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and (self.app.manga_busy or not self.app.folder_tree.get_children()):
-                    self.root.update()
-                    time.sleep(.02)
+                wait_until(self.root, lambda: not self.app.manga_busy and self.app.folder_tree.get_children(), 10,
+                           'library scan to finish')
                 q = self.app.translation_queue
                 q.add_paths([self.folder / 'lib' / 'Alpha' / 'Chapter 1', self.folder / 'lib' / 'Beta' / 'Chapter 2'], 'translate')
                 for series in self.app.folder_tree.get_children():
@@ -2757,6 +2733,24 @@ class WorkflowTests(unittest.TestCase):
         q.events.put(('bt_progress', 'OCR', 60, 6, 10, '00:20'))
         q.poll()
         self.assertIn('狀態 已停止', q.bt_labels['OCR'].get())
+
+    def test_phase_crash_reports_failure_instead_of_manual_stop(self):
+        first = self.chapter('Chapter 1')
+        q = self.app.translation_queue
+        q.add_paths([first], 'translate')
+        with mock.patch.object(q, 'validate', return_value=True), mock.patch('translation_queue.threading.Thread'):
+            q.start()
+        message = '翻譯流程異常中止：RuntimeError: worker exploded'
+        q.stop.set()  # The worker sets stop when a phase crashes.
+        q.events.put(('phase_event', 'translate', ('status', 0, 'failed', message)))
+        q.events.put(('phase_failed', 'translate', message))
+        q.events.put(('done',))
+        q.poll()
+        self.assertEqual(q.jobs[0].status, 'failed')
+        self.assertEqual(q.jobs[0].error, message)
+        self.assertEqual(q.label.get(), '佇列異常中止：' + message)
+        from queue_history import find_runs
+        self.assertEqual(find_runs(self.app.history_path)[0]['status'], 'failed')
 
     def test_parallel_cancel_and_pause_preserve_independent_progress(self):
         q = self.app.translation_queue

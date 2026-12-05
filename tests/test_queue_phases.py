@@ -416,6 +416,33 @@ while True:
         self.assertEqual([len(values) for values in pids.values()], [1, 1])
         self.assertNotEqual(pids['prepare'], pids['translate'])
 
+    def test_parallel_phase_crash_fails_running_job_with_raw_unknown_error(self):
+        from queue_errors import error_info
+        from queue_parallel import run_parallel_jobs
+
+        def phased(jobs, settings, output, skip, stop, emit, *, checkpoint, blocked_jobs, before_job):
+            phase = settings['bt_workflow']
+            for index in range(len(jobs)):
+                if not before_job(index):
+                    return
+                emit(('status', index, 'running', ''))
+                if phase == 'translate':
+                    raise RuntimeError('worker exploded')
+                emit(('status', index, 'prepared', ''))
+                checkpoint()
+
+        events = []
+        with patch('queue_parallel.run_phased_jobs', side_effect=phased), patch('app_logging.logger'):
+            run_parallel_jobs(self.jobs, {}, '', True, threading.Event(), events.append)
+        failed = [e[2] for e in events if e[0] == 'phase_event' and e[2][:3] == ('status', 0, 'failed')]
+        self.assertEqual(len(failed), 1)
+        message = failed[0][3]
+        self.assertIn('翻譯流程異常中止', message)
+        self.assertIn('RuntimeError: worker exploded', message)
+        self.assertEqual(error_info('failed', message)[0], 'UNKNOWN_ERROR')
+        self.assertIn(('phase_failed', 'translate', message), events)
+        self.assertEqual(events[-1], ('done',))
+
 
 if __name__ == '__main__':
     unittest.main()

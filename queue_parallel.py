@@ -27,6 +27,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
     active = {'prepare': False, 'translate': False}
     totals = {'prepare': 0, 'translate': 0}
     timings = {}
+    running = {}  # phase -> index of the job it is processing, so a crash can fail that job.
     paused_at = None
     paused_seconds = 0
 
@@ -86,8 +87,12 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     index, status = event[1:3]
                     if phase == 'prepare':
                         states[index] = status
-                    if status != 'running':
+                    if status == 'running':
+                        running[phase] = index
+                    else:
                         terminal = index
+                        if running.get(phase) == index:
+                            del running[phase]
                 if kind == 'total':
                     totals[phase] = event[1]
                     emit(('total', sum(totals.values()) / 2))
@@ -103,10 +108,20 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             run_phased_jobs(jobs, dict(settings, bt_workflow=phase), output, skip, stop,
                             forward, checkpoint=persist, blocked_jobs=blocked_jobs,
                             before_job=before)
-        except Exception:
+        except Exception as error:
             stop.set()
             from app_logging import logger
             logger.exception('parallel_phase_failed phase=%s', phase)
+            # Keep the raw message: queue_errors classifies it, and UNKNOWN_ERROR when nothing matches.
+            message = '{0}流程異常中止：{1}: {2}'.format(
+                '前處理' if phase == 'prepare' else '翻譯', type(error).__name__, error)
+            with lock:
+                index = running.pop(phase, None)
+                if index is not None and phase == 'prepare':
+                    states[index] = 'failed'
+            if index is not None:
+                emit(('phase_event', phase, ('status', index, 'failed', message)))
+            emit(('phase_failed', phase, message))
         finally:
             with lock:
                 active[phase] = False

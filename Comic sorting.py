@@ -14,7 +14,7 @@ from translation_queue import TranslationQueue
 from gcs_upload import GcsUploadPanel
 from app_logging import configure_logging, logger, log_path, redact
 import ui_theme
-from ui_theme import TreeTooltip, apply_theme, autohide, px
+from ui_theme import SEARCH_DELAY, TreeTooltip, apply_theme, autohide, px, restart_after
 from ui_interactions import LibraryTree, bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text
 from comic_core import (
     IMAGE_EXTENSIONS, FOLDER_KINDS, chapter_number, folder_kind, image_files, translation_status,
@@ -620,9 +620,7 @@ class FileAggregatorApp:
             self.events.put(("folder_delete_error", path, error))
 
     def filter_folders(self, *_args):
-        if self.search_after is not None:
-            self.root.after_cancel(self.search_after)
-        self.search_after = self.root.after(180, self.apply_filter)
+        self.search_after = restart_after(self.root, self.search_after, SEARCH_DELAY, self.apply_filter)
 
     def apply_filter(self):
         if self.search_after is not None:

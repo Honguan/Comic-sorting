@@ -11,6 +11,19 @@ from test_comic_sorting import comic
 
 
 class TranslationQueueTests(unittest.TestCase):
+    def test_run_outcome_ranks_crash_over_stop_and_warnings(self):
+        from translation_queue import run_outcome
+        cases = [
+            ((['done', 'skipped'], True, 'boom'), ('failed', '佇列異常中止：boom')),
+            ((['done'], True, None), ('cancelled', '佇列已停止')),
+            ((['done', 'prepared', 'skipped'], False, None), ('done', '佇列結束，請查看各項狀態')),
+            ((['done', 'failed'], False, None), ('done_warning', '佇列結束，請查看各項狀態')),
+            (([], False, None), ('done', '佇列結束，請查看各項狀態')),
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                self.assertEqual(run_outcome(*args), expected)
+
     def test_selection_details_page_counts(self):
         import tkinter as tk
         from tkinter import ttk

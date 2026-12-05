@@ -17,6 +17,16 @@ def px(*values):
     return scaled[0] if len(scaled) == 1 else scaled
 
 
+SEARCH_DELAY = 180  # ms of typing pause before a search box re-filters its list.
+
+
+def restart_after(widget, handle, delay, callback):
+    """Cancel a pending after() handle, if any, and schedule callback afresh; returns the new handle."""
+    if handle is not None:
+        widget.after_cancel(handle)
+    return widget.after(delay, callback)
+
+
 def autohide(scrollbar):
     """Return a scroll command that shows a gridded scrollbar only while the content overflows."""
     def update(first, last):

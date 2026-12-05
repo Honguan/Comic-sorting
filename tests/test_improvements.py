@@ -1,7 +1,6 @@
 import os
 import tempfile
 import threading
-import time
 import tkinter as tk
 import unittest
 import zipfile
@@ -11,6 +10,7 @@ from unittest import mock
 import comic_core
 from queue_worker import Job, run_jobs
 from test_comic_sorting import comic
+from tk_wait import wait_until
 
 
 class FileImprovementsTests(unittest.TestCase):
@@ -195,12 +195,6 @@ class UIImprovementsTests(unittest.TestCase):
         self.root.update_idletasks()
         self.root.destroy()
 
-    def pump(self, seconds=.3):
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            self.root.update()
-            time.sleep(.01)
-
     def test_empty_paths_never_scan_or_cleanup_working_directory(self):
         for path in ("", "   "):
             with self.subTest(path=path), mock.patch.object(comic.threading, "Thread") as worker, \
@@ -282,14 +276,13 @@ class UIImprovementsTests(unittest.TestCase):
             for query in ("C", "Ch", "Cha", "Chap", "Chapt", "Chapter"):
                 self.app.search_text.set(query)
             self.assertEqual(render.call_count, 0)
-            self.pump()
+            wait_until(self.root, lambda: self.app.search_after is None, 2, 'search debounce')
             self.assertEqual(render.call_count, 1)
         parent = self.app.folder_tree.get_children()[0]
         self.app.folder_tree.selection_set(parent)
-        self.pump(.02)
-        self.assertIn("1", self.app.selection_text.get())
+        wait_until(self.root, lambda: "1" in self.app.selection_text.get(), 2, 'selection count')
         self.app.search_text.set("no match")
-        self.pump()
+        wait_until(self.root, lambda: self.app.search_after is None, 2, 'search debounce')
         self.assertIn("0", self.app.selection_text.get())
 
     def test_export_options_survive_restart_and_installation_starts_empty(self):
@@ -352,7 +345,7 @@ class UIImprovementsTests(unittest.TestCase):
             window.geometry("820x640")
             app = comic.FileAggregatorApp(window)
             app.translation_queue.toggle_progress()
-            self.pump(.1)
+            self.root.update()
             for name in app.translation_queue.bt_bars:
                 app.translation_queue.time_labels[name].set('累計耗時：{0}'.format('25:01:01'))
                 app.translation_queue.bt_progress[name] = (60, 582, 960, "4:00:04", True)
@@ -368,7 +361,7 @@ class UIImprovementsTests(unittest.TestCase):
                                      app.enqueue_button, *app.translation_queue.step_buttons.values())),
                     (app.settings_tab, (app.translation_queue.controls[0], app.komga_entry))):
                 app.work_tabs.select(tab)
-                self.pump(.04)
+                wait_until(self.root, lambda: all(widget.winfo_ismapped() for widget in controls), 2, 'tab controls')
                 for widget in controls:
                     self.assertTrue(widget.winfo_ismapped(), str(widget))
                     self.assertGreater(widget.winfo_width(), 1)

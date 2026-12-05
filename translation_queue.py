@@ -15,7 +15,7 @@ from ui_interactions import bind_search_shortcuts, bind_table_shortcuts, copy_ma
 
 from queue_worker import BT_STAGES, Job, run_jobs, translator_command
 from app_logging import logger, log_path
-from ui_theme import TreeTooltip, autohide, px
+from ui_theme import SEARCH_DELAY, TreeTooltip, autohide, px, restart_after
 from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count, load_json, save_json
 from queue_history import HistoryWindow, elapsed_text, save_run
 from queue_errors import error_info, error_summary
@@ -31,6 +31,16 @@ STATUSES = {"pending": "待執行", "running": "執行中", "done": "完成",
             "prepared": "待翻譯", "skipped": "已略過",
             "done_warning": "完成需檢查",
             "failed": "失敗", "cancelled": "已停止", "blocked": "未執行"}
+
+
+def run_outcome(statuses, stopped, failure):
+    """History status and closing message of a finished run; a worker crash outranks a manual stop."""
+    if failure:
+        return 'failed', "佇列異常中止：" + failure
+    if stopped:
+        return 'cancelled', "佇列已停止"
+    clean = all(status in ('done', 'prepared', 'skipped') for status in statuses)
+    return ('done' if clean else 'done_warning'), "佇列結束，請查看各項狀態"
 
 
 class TranslationQueue:
@@ -54,6 +64,7 @@ class TranslationQueue:
         self.started_at = None
         self.history_run = None
         self.history_window = None
+        self.failure = None  # Message of a worker crash in the current run; distinguishes it from a manual stop.
         self.history_save_failed = False
         self.notified_jobs = set()
         self.notified_run = None
@@ -667,9 +678,7 @@ class TranslationQueue:
         self.action_states["取消選取"] = "normal" if selection else "disabled"
 
     def filter_jobs(self):
-        if self.search_after is not None:
-            self.app.root.after_cancel(self.search_after)
-        self.search_after = self.app.root.after(180, self.apply_queue_filter)
+        self.search_after = restart_after(self.app.root, self.search_after, SEARCH_DELAY, self.apply_queue_filter)
 
     def apply_queue_filter(self):
         self.render()
@@ -1196,6 +1205,7 @@ class TranslationQueue:
         for label in self.time_labels.values():
             label.set("累計耗時：{0}".format('—'))
         self.stop.clear()
+        self.failure = None
         self.pause_requested.clear()
         self.paused_at = None
         self.app.set_manga_busy(True)
@@ -1225,6 +1235,37 @@ class TranslationQueue:
             if self.stop.is_set():
                 return False
         return not self.stop.is_set()
+
+    def apply_status(self, index, status, error, phase, names):
+        """Record a job's new status and refresh its row, progress bars and the queue label."""
+        job = self.active_jobs[index]
+        job.status, job.error = status, error
+        visible = self.tree.exists(str(id(job)))
+        if visible:
+            self.tree.set(str(id(job)), "status", (("前處理中" if phase == "prepare" else "翻譯中")
+                if phase and job.status == "running" else STATUSES[job.status]))
+        code, reason = error_info(job.status, job.error)
+        if code:
+            logger.warning("queue_status path=%s error_code=%s reason=%s", job.path, code, reason)
+        if visible:
+            self.tree.set(str(id(job)), "error_reason", reason)
+        if job.status == "running":
+            if visible:
+                self.tree.see(str(id(job)))
+            self.stage.configure(value=0)
+            self.stage.pack_forget()
+            self.reset_bt_progress(names=names)
+            self.bt_job_indices.update(dict.fromkeys(names, index))
+            if phase is None:
+                self.label.set("佇列停止中" if self.stop.is_set() else "正在處理：{0}".format(job.path.name))
+        elif job.status in ("failed", "cancelled"):
+            for name in names:
+                if self.bt_job_indices.get(name) == index:
+                    self.show_bt_progress(name, STATUSES[job.status])
+        if phase and any(self.bt_job_indices.get(name) == index for name in names):
+            self.phase_jobs[phase] = str(job.path.parent.name + '/' + job.path.name) if job.status == "running" else '—'
+            self.label.set("佇列停止中" if self.stop.is_set() else "前處理：{0}｜翻譯：{1}".format(
+                self.phase_jobs.get('prepare', '—'), self.phase_jobs.get('translate', '—')))
 
     def poll(self):
         if self.running and self.started_at is not None:
@@ -1258,36 +1299,11 @@ class TranslationQueue:
                 finally:
                     event[1].set()
             elif event[0] == "status":
-                job = self.active_jobs[event[1]]
-                job.status, job.error = event[2], event[3]
-                changed = True
-                visible = self.tree.exists(str(id(job)))
-                if visible:
-                    self.tree.set(str(id(job)), "status", (("前處理中" if phase == "prepare" else "翻譯中")
-                        if phase and job.status == "running" else STATUSES[job.status]))
-                code, reason = error_info(job.status, job.error)
-                if code:
-                    logger.warning("queue_status path=%s error_code=%s reason=%s", job.path, code, reason)
-                if visible:
-                    self.tree.set(str(id(job)), "error_reason", reason)
+                self.apply_status(event[1], event[2], event[3], phase, names)
+                changed = summary_changed = controls_changed = True
+            elif event[0] == "phase_failed":
+                self.failure = event[2]
                 summary_changed = controls_changed = True
-                if job.status == "running":
-                    if visible:
-                        self.tree.see(str(id(job)))
-                    self.stage.configure(value=0)
-                    self.stage.pack_forget()
-                    self.reset_bt_progress(names=names)
-                    self.bt_job_indices.update(dict.fromkeys(names, event[1]))
-                    if phase is None:
-                        self.label.set("佇列停止中" if self.stop.is_set() else "正在處理：{0}".format(job.path.name))
-                elif job.status in ("failed", "cancelled"):
-                    for name in names:
-                        if self.bt_job_indices.get(name) == event[1]:
-                            self.show_bt_progress(name, STATUSES[job.status])
-                if phase and any(self.bt_job_indices.get(name) == event[1] for name in names):
-                    self.phase_jobs[phase] = str(job.path.parent.name + '/' + job.path.name) if job.status == "running" else '—'
-                    self.label.set("佇列停止中" if self.stop.is_set() else "前處理：{0}｜翻譯：{1}".format(
-                        self.phase_jobs.get('prepare', '—'), self.phase_jobs.get('translate', '—')))
             elif event[0] == "paused":
                 self.paused_at = event[1]
                 elapsed = self.paused_at - self.started_at
@@ -1360,16 +1376,16 @@ class TranslationQueue:
             elif event[0] == "done":
                 if summary_changed:
                     self.update_summary()
+                outcome, message = run_outcome([job.status for job in self.active_jobs], self.stop.is_set(), self.failure)
                 if self.history_run is not None:
-                    self.history_run['status'] = ('cancelled' if self.stop.is_set() else 'done'
-                                                  if all(job.status in ('done', 'prepared', 'skipped') for job in self.active_jobs) else 'done_warning')
+                    self.history_run['status'] = outcome
                     self.save_history()
                     self.notify_run()
                 self.running = False
                 self.pause_requested.clear()
                 self.paused_at = None
                 self.app.set_manga_busy(False)
-                self.label.set("佇列已停止" if self.stop.is_set() else "佇列結束，請查看各項狀態")
+                self.label.set(message)
                 self.app.save_settings()
                 if self.app.base_path.get():
                     self.app.load_folders()
