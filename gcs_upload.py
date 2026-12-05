@@ -171,11 +171,18 @@ def object_name(prefix, relative):
     return (prefix + '/' if prefix else '') + relative.as_posix()
 
 
-def scan(source, now):
-    ready, recent = [], 0
+def library_files(source):
     # Dot files are app bookkeeping (export state, temp archives) and must stay local.
-    for path in sorted(p for p in source.rglob('*') if p.is_file()
-                       and not any(part.startswith('.') for part in p.relative_to(source).parts)):
+    return sorted(p for p in source.rglob('*') if p.is_file()
+                  and not any(part.startswith('.') for part in p.relative_to(source).parts))
+
+
+def scan(source, now, only=None):
+    """Split files into ready and recently modified; only limits it to these relative POSIX paths."""
+    ready, recent = [], 0
+    for path in library_files(source):
+        if only is not None and path.relative_to(source).as_posix() not in only:
+            continue
         stat = path.stat()
         if now - stat.st_mtime < STALE_SECONDS:
             recent += 1
@@ -197,10 +204,10 @@ def remove_empty_parents(paths, source):
     return removed
 
 
-def run(config, client, dry_run, stop, report, now=None):
+def run(config, client, dry_run, stop, report, now=None, only=None):
     """Upload ready files; report(kind, *values) receives 'log' and 'progress' events."""
     source, bucket, prefix = config['source'], config['bucket'], config['prefix']
-    files, recent = scan(source, time.time() if now is None else now)
+    files, recent = scan(source, time.time() if now is None else now, only)
     summary = dict(total=len(files), recent=recent, uploaded=0, same=0, deleted=0, kept=0, failed=0, folders=0)
     report('log', tr('{0} 個檔案可處理，{1} 個 30 分鐘內有修改，暫不上傳').format(len(files), recent))
     try:
@@ -280,19 +287,36 @@ class GcsUploadPanel:
                         command=self.save).pack(anchor='w', pady=px(2))
         ttk.Checkbutton(box, text=tr('佇列匯出後立即上傳，驗證成功才清理快取與 result'), variable=self.auto,
                         command=self.save).pack(anchor='w', pady=px(2))
+        files = ttk.Frame(box)
+        files.pack(fill='both', expand=True, pady=px(4, 0))
+        self.files = ttk.Treeview(files, columns=('size', 'status'), height=8, selectmode='extended')
+        self.files.heading('#0', text=tr('檔案'))
+        self.files.heading('size', text=tr('大小'))
+        self.files.heading('status', text=tr('狀態'))
+        self.files.column('size', width=px(90), stretch=False, anchor='e')
+        self.files.column('status', width=px(170), stretch=False)
+        scroll = ttk.Scrollbar(files, orient='vertical', command=self.files.yview)
+        self.files.configure(yscrollcommand=scroll.set)
+        self.files.pack(side='left', fill='both', expand=True)
+        scroll.pack(side='left', fill='y')
+        self.files.bind('<<TreeviewSelect>>', lambda _event: self.update_buttons())
         row = ttk.Frame(box)
         row.pack(fill='x', pady=px(4))
         self.buttons = [ttk.Button(row, text=tr('儲存設定'), command=self.save),
-                        ttk.Button(row, text=tr('試跑（不上傳）'), command=lambda: self.start(True)),
-                        ttk.Button(row, text=tr('開始上傳'), command=lambda: self.start(False))]
+                        ttk.Button(row, text=tr('重新整理清單'), command=self.refresh),
+                        ttk.Button(row, text=tr('試跑（不上傳）'), command=lambda: self.start(True, self.selected())),
+                        ttk.Button(row, text=tr('上傳選取'), command=lambda: self.start(False, self.selected())),
+                        ttk.Button(row, text=tr('全部上傳'), command=lambda: self.start(False))]
+        self.upload_selected_button = self.buttons[3]
         for button in self.buttons:
             button.pack(side='left', padx=px(0, 6))
         self.stop_button = ttk.Button(row, text=tr('停止'), command=self.stop.set, state='disabled')
         self.stop_button.pack(side='left')
+        self.update_buttons()
         self.progress = ttk.Progressbar(box, mode='determinate')
         self.progress.pack(fill='x', pady=px(4))
         ttk.Label(box, textvariable=self.status, wraplength=px(720)).pack(anchor='w')
-        self.log = tk.Text(box, height=6, wrap='none', state='disabled')
+        self.log = tk.Text(box, height=4, wrap='none', state='disabled')
         self.log.pack(fill='both', expand=True, pady=px(4, 0))
         app.root.bind('<Destroy>', lambda event: event.widget is app.root and self.stop.set(), add='+')
 
@@ -314,6 +338,35 @@ class GcsUploadPanel:
         if folder:
             self.source.set(str(Path(folder)))
             self.save()
+            self.refresh()
+
+    def refresh(self):
+        """List the source folder's uploadable files; item ids are relative POSIX paths."""
+        self.files.delete(*self.files.get_children())
+        source = Path(self.source.get().strip())
+        try:
+            paths = library_files(source) if source.is_dir() else []
+            now = time.time()
+            for path in paths:
+                stat = path.stat()
+                relative = path.relative_to(source).as_posix()
+                status = tr('30 分鐘內修改，暫不上傳') if now - stat.st_mtime < STALE_SECONDS else tr('可上傳')
+                self.files.insert('', 'end', iid=relative, text=relative,
+                                  values=(f'{stat.st_size / 1048576:,.1f} MB', status))
+        except OSError as error:
+            self.status.set('GCS_SCAN: ' + str(error))
+        self.update_buttons()
+
+    def selected(self):
+        """Selected relative paths, or None (every file) when nothing is selected."""
+        return set(self.files.selection()) or None
+
+    def update_buttons(self):
+        busy = bool(self.worker and self.worker.is_alive())
+        for button in self.buttons:
+            button.configure(state='disabled' if busy else 'normal')
+        if not busy and not self.files.selection():
+            self.upload_selected_button.configure(state='disabled')
 
     def save(self):
         if self.app.save_settings():
@@ -321,7 +374,7 @@ class GcsUploadPanel:
             return True
         return False
 
-    def start(self, dry_run):
+    def start(self, dry_run, only=None):
         if self.worker and self.worker.is_alive():
             return
         try:
@@ -332,8 +385,9 @@ class GcsUploadPanel:
             return
         if not self.save():
             return
+        scope = tr('全部檔案') if only is None else tr('選取的 {0} 個檔案').format(len(only))
         if not dry_run and config['delete'] and not messagebox.askyesno(
-                tr('雲端上傳'), tr('上傳並驗證 MD5 一致後，會刪除本機檔案（雲端檔案不會被刪除）。繼續？')):
+                tr('雲端上傳'), tr('{0}：上傳並驗證 MD5 一致後，會刪除本機檔案（雲端檔案不會被刪除）。繼續？').format(scope)):
             return
         self.stop.clear()
         self.log.configure(state='normal')
@@ -344,11 +398,11 @@ class GcsUploadPanel:
             button.configure(state='disabled')
         self.stop_button.configure(state='normal')
         self.status.set(tr('試跑中…') if dry_run else tr('上傳中…'))
-        self.worker = threading.Thread(target=self.work, args=(config, dry_run), daemon=True)
+        self.worker = threading.Thread(target=self.work, args=(config, dry_run, only), daemon=True)
         self.worker.start()
         self.app.root.after(100, self.poll)
 
-    def work(self, config, dry_run):
+    def work(self, config, dry_run, only=None):
         path = log_path().with_name('gcs-upload.log')
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -359,7 +413,7 @@ class GcsUploadPanel:
                         log_file.flush()
                     self.events.put((kind, *values))
                 report('log', f'{"dry-run" if dry_run else "upload"} gs://{config["bucket"]}/{config["prefix"]} <- {config["source"]}')
-                summary = run(config, GcsClient(GcloudToken()), dry_run, self.stop, report)
+                summary = run(config, GcsClient(GcloudToken()), dry_run, self.stop, report, only=only)
                 report('log', 'summary ' + json.dumps(summary))
             logger.info('gcs_upload_done dry_run=%s %s', dry_run, summary)
             self.events.put(('done', summary, dry_run, path))
@@ -389,8 +443,8 @@ class GcsUploadPanel:
                 else:
                     text = 'GCS_ERROR: ' + tr('上傳中止：{0}；紀錄：{1}').format(*values)
                 self.status.set(text)
-                for button in self.buttons:
-                    button.configure(state='normal')
+                self.worker = None
                 self.stop_button.configure(state='disabled')
+                self.refresh()
                 return
         self.app.root.after(100, self.poll)

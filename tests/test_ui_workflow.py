@@ -434,6 +434,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertIs(widget.master, app.settings_tab)
         self.assertNotIn(app.translation_queue.workflow_group, app.translation_queue.footer_buttons)
 
+    def test_gcs_window_uploads_selected_files_or_all(self):
+        import os
+        import time
+        source = self.folder / "Komga"
+        for rel, age in (("A/1.cbz", 3600), ("A/2.cbz", 3600), ("B/1.cbz", 0), (".comic-sorting-state.json", 3600)):
+            path = source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+            os.utime(path, (time.time() - age, time.time() - age))
+        panel = self.app.gcs_upload
+        panel.source.set(str(source))
+        self.app.open_gcs()
+        self.assertEqual(panel.files.get_children(), ("A/1.cbz", "A/2.cbz", "B/1.cbz"))
+        self.assertEqual(panel.files.set("B/1.cbz", "status"), "30 分鐘內修改，暫不上傳")
+        self.assertTrue(panel.upload_selected_button.instate(["disabled"]))
+        with mock.patch.object(panel, "start") as start:
+            panel.files.selection_set(("A/2.cbz",))
+            self.root.update()
+            panel.upload_selected_button.invoke()
+            panel.files.selection_set(("A/1.cbz", "A/2.cbz"))
+            self.root.update()
+            panel.upload_selected_button.invoke()
+            panel.buttons[-1].invoke()
+        self.assertEqual(start.call_args_list, [mock.call(False, {"A/2.cbz"}),
+                                                mock.call(False, {"A/1.cbz", "A/2.cbz"}), mock.call(False)])
+        self.app.gcs_window.withdraw()
+
     def test_queue_move_to_edges_preserves_order_selection_and_settings(self):
         import json
         q = self.app.translation_queue

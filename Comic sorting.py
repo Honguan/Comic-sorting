@@ -97,7 +97,7 @@ class FileAggregatorApp:
         self.build_work_tabs()
         self.gcs_window = tk.Toplevel(self.root)
         self.gcs_window.title(tr("雲端上傳（GCS）"))
-        self.gcs_window.geometry(f"{px(720)}x{px(460)}")
+        self.gcs_window.geometry(f"{px(760)}x{px(600)}")
         self.gcs_window.protocol("WM_DELETE_WINDOW", self.gcs_window.withdraw)
         self.gcs_window.withdraw()
         self.gcs_upload = GcsUploadPanel(self, self.gcs_window, settings)
@@ -241,6 +241,7 @@ class FileAggregatorApp:
         self.aggregate_window.lift()
 
     def open_gcs(self):
+        self.gcs_upload.refresh()
         self.gcs_window.deiconify()
         self.gcs_window.lift()
 

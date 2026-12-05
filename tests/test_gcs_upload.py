@@ -105,6 +105,15 @@ class GcsUploadTests(unittest.TestCase):
         self.assertFalse(any(name.startswith('.') for name in FakeGcs.objects))
         self.assertTrue(self.source.is_dir())
 
+    def test_selected_files_upload_alone_and_still_wait_when_recent(self):
+        config = validate_settings(dict(bucket='manga-komga', prefix='', source=str(self.source), delete=True))
+        summary = run(config, self.client, False, threading.Event(), lambda kind, *v: self.log.append((kind, *v)),
+                      only={'作品 B/第1話.cbz', '作品 B/第2話.cbz'})
+        self.assertEqual((summary['total'], summary['uploaded'], summary['deleted'], summary['recent']), (1, 1, 1, 1))
+        self.assertEqual(FakeGcs.uploads, ['作品 B/第1話.cbz'])
+        self.assertTrue((self.source / '作品 A/第1話.cbz').exists())
+        self.assertTrue((self.source / '作品 B/第2話.cbz').exists())
+
     def test_hash_mismatch_or_server_error_keeps_local_files(self):
         FakeGcs.corrupt = True
         summary = self.run_upload()
