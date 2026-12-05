@@ -27,7 +27,7 @@ class QueueSchedule:
         # Everything the cleanup confirmation describes: a change must not run unconfirmed deletions.
         return (q.installation.get(), q.config.get(), q.python.get(), q.export.get(),
                 q.cleanup.get(), q.cleanup_result.get(), q.remove_series.get(), q.app.base_path.get(),
-                q.app.export_webp.get(), q.app.komga_path.get(), q.app.skip_unchanged.get(), q.workflow_mode())
+                q.app.export_webp.get(), q.app.komga_path.get(), q.workflow_mode())
 
     @staticmethod
     def signature(job):

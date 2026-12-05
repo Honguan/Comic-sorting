@@ -341,11 +341,11 @@ class UIImprovementsTests(unittest.TestCase):
 
     def test_export_options_survive_restart_and_installation_starts_empty(self):
         self.assertEqual(self.app.translation_queue.installation.get(), "")
-        self.app.skip_unchanged.set(False)
+        self.app.export_webp.set(True)
         self.app.save_settings()
         another = tk.Toplevel(self.root)
         app = comic.FileAggregatorApp(another)
-        self.assertFalse(app.skip_unchanged.get())
+        self.assertTrue(app.export_webp.get())
 
     def test_valid_typed_path_is_saved_before_scan(self):
         self.app.base_path.set(str(self.folder))
@@ -436,13 +436,13 @@ class UIImprovementsTests(unittest.TestCase):
                     app.translation_queue.events.put(("stage", "匯出", 50))
                     app.translation_queue.poll()
                     for tab, controls in (
-                            (app.queue_tab, (app.translation_queue.workflow_choice,
-                                             app.translation_queue.start_button, app.translation_queue.pause_button,
+                            (app.queue_tab, (app.translation_queue.start_button, app.translation_queue.pause_button,
                                              app.translation_queue.stop_button,
                                              app.translation_queue.total,
                                              app.translation_queue.view_button,
                                              app.enqueue_button, *app.translation_queue.step_buttons.values())),
-                            (app.settings_tab, (app.translation_queue.controls[0], app.komga_entry))):
+                            (app.settings_tab, (app.translation_queue.controls[0], app.komga_entry,
+                                                app.translation_queue.workflow_choice))):
                         app.work_tabs.select(tab)
                         self.pump(.04)
                         for widget in controls:

@@ -17,7 +17,7 @@ from queue_worker import BT_STAGES, Job, run_jobs, translator_command
 from app_logging import logger, log_path
 from ui_language import tr
 from ui_theme import px
-from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count
+from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count, load_json, save_json
 from queue_history import HistoryWindow, elapsed_text, save_run
 from queue_errors import error_info, error_summary
 from ntfy_notifications import NtfyNotifications
@@ -66,7 +66,7 @@ class TranslationQueue:
         self.installation = tk.StringVar(value=settings.get("bt_path", default))
         self.config = tk.StringVar(value=settings.get("bt_config", str(Path(default) / "config" / "config.json") if default else ""))
         self.python = tk.StringVar(value=settings.get("bt_python", ""))
-        self.workflow = tk.StringVar(value=tr(MODES.get(settings.get("bt_workflow"), MODES["normal"])))
+        self.workflow = tk.StringVar(value=tr(MODES.get(settings.get("bt_workflow"), MODES["parallel"])))
         self.export = tk.BooleanVar(value=settings.get("bt_export", False))
         self.cleanup = tk.BooleanVar(value=settings.get("bt_cleanup", False) and self.export.get())
         self.cleanup_result = tk.BooleanVar(value=settings.get("bt_cleanup_result") is True and self.cleanup.get())
@@ -99,6 +99,14 @@ class TranslationQueue:
         settings_actions.pack(fill="x", pady=px(6, 0))
         self.button(settings_actions, tr("開啟原生設定介面"), self.open_settings)
         self.button(settings_actions, tr("開啟紀錄資料夾"), self.open_logs)
+        advanced = ttk.LabelFrame(app.settings_tab, text=tr("進階"), padding=px(8))
+        advanced.pack(fill="x", padx=px(8), pady=px(0, 8))
+        self.workflow_group = workflow_row = ttk.Frame(advanced)
+        workflow_row.pack(fill="x")
+        ttk.Label(workflow_row, text=tr("流程")).pack(side="left", padx=px(0, 8))
+        self.workflow_choice = ttk.Menubutton(workflow_row, textvariable=self.workflow)
+        # Natural width keeps the arrow beside the label text so it reads as a menu.
+        self.workflow_choice.pack(side="left", padx=px(4, 0))
         self.notifications = NtfyNotifications(app, settings)
         self.scheduler = QueueSchedule(self)
 
@@ -202,27 +210,24 @@ class TranslationQueue:
         row = ttk.Frame(footer)
         row.pack(fill="x")
         details_row = ttk.Frame(footer)
-        self.workflow_group = workflow_row = ttk.Frame(row)
-        ttk.Label(workflow_row, text=tr("流程")).pack(side="left", padx=px(0, 8))
-        self.workflow_choice = ttk.Menubutton(workflow_row, textvariable=self.workflow)
-        # Natural width keeps the arrow beside the label text so it reads as a menu.
-        self.workflow_choice.pack(side="left", padx=px(4, 0))
         self.actions.update({"移除選取": self.remove, "上移": lambda: self.move(-1),
                              "下移": lambda: self.move(1),
                              "移到最上": lambda: self.move(-1, to_edge=True),
                              "移到最下": lambda: self.move(1, to_edge=True), "重試": self.retry, "重新翻譯": self.retranslate,
+                             "強制重新匯出": self.force_export,
                              "清除已完成": self.clear_completed, "取消選取": self.clear_selection})
         self.operations_button = ttk.Menubutton(details_row, text=tr("操作"))
         self.operations_button.pack(side="left")
         self.operations_menu = tk.Menu(self.operations_button, tearoff=False)
-        for label in ("移除選取", "上移", "下移", "移到最上", "移到最下", "重試", "清除已完成", "取消選取", "重新翻譯"):
+        for label in ("移除選取", "上移", "下移", "移到最上", "移到最下", "重試", "清除已完成", "取消選取", "重新翻譯",
+                      "強制重新匯出"):
             self.action_entry(self.operations_menu, label)
         self.menu_entry(self.operations_menu, tr("排程啟動"), self.scheduler.show, lambda: "normal")
         self.menu_entry(self.operations_menu, tr("調整範圍與順序…"), lambda: self.start(configure=True), idle)
         self.operations_menu.configure(postcommand=lambda: self.sync_menu(self.operations_menu))
         self.operations_button.configure(menu=self.operations_menu)
 
-        for label in ("重試", "上移", "下移", "移到最上", "移到最下", "重新翻譯"):
+        for label in ("重試", "上移", "下移", "移到最上", "移到最下", "重新翻譯", "強制重新匯出"):
             self.action_entry(self.context_menu, label)
         self.context_menu.add_separator()
         self.context_menu.add_command(label=tr("複製完整路徑"), accelerator="Ctrl+C", command=copy_paths)
@@ -292,7 +297,7 @@ class TranslationQueue:
         ttk.Label(elapsed_row, textvariable=self.elapsed_label).pack(side="left")
         self.view_button = ttk.Menubutton(details_row, text=tr("檢視"))
         self.navigation_buttons = (self.operations_button, self.view_button)
-        self.footer_buttons = (self.workflow_group, self.start_button, self.pause_button, self.stop_button)
+        self.footer_buttons = (self.start_button, self.pause_button, self.stop_button)
         for button in (*self.footer_buttons, self.operations_button):
             button.pack_forget()
         self.view_menu = tk.Menu(self.view_button, tearoff=False)
@@ -578,13 +583,8 @@ class TranslationQueue:
             return
         self._queue_width = width
         app = self.app
-        wrapped = width < sum(button.winfo_reqwidth() for button in self.footer_buttons) + px(24)
-        positions = ((0, 0), (1, 0), (1, 1), (1, 2)) if wrapped else tuple((0, i) for i in range(4))
-        for button, (row, column) in zip(self.footer_buttons, positions):
-            button.grid(row=row, column=column, sticky="w", padx=px(2), pady=px(2))
-        self.workflow_group.grid_configure(columnspan=3 if wrapped else 1, sticky="ew")
-        self.start_button.master.columnconfigure(0, weight=0 if wrapped else 1)
-        self.start_button.master.columnconfigure(3, weight=1 if wrapped else 0)
+        for column, button in enumerate(self.footer_buttons):
+            button.grid(row=0, column=column, sticky="w", padx=px(2), pady=px(2))
         row = column = used = 0
         for button in self.navigation_buttons:
             size = button.winfo_reqwidth() + px(4)
@@ -683,6 +683,7 @@ class TranslationQueue:
             "移除選取": bool(selected),
             "重試": bool(self.retry_targets()),
             "重新翻譯": any(job.action == "translate" for job in self.retry_targets()),
+            "強制重新匯出": bool(self.force_export_targets()),
             "清除已完成": any(j.status in ("done", "done_warning") for j in self.jobs),
         }
         for label, direction in (("上移", -1), ("下移", 1)):
@@ -1009,6 +1010,29 @@ class TranslationQueue:
                 invalidate_translated(job.path)
         self.retry()
 
+    def force_export_targets(self):
+        return [job for job in self.retry_targets() if job.should_export(self.export.get())]
+
+    def force_export(self):
+        """Retry, rebuilding the CBZ even when the source is unchanged."""
+        targets = self.force_export_targets()
+        output = self.app.komga_path.get().strip()
+        if not targets or not output:
+            return self.retry()
+        state_file = Path(output) / ".comic-sorting-state.json"
+        try:
+            state = load_json(state_file, {}, strict=True)
+            for job in targets:
+                record = state.get(f"{job.path.parent.name}/{job.path.name}")
+                if isinstance(record, dict):
+                    # Cleared result images are verified by originalFingerprint, which stays.
+                    record.pop("fingerprint", None)
+            save_json(state_file, state)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("強制重新匯出"), f"{state_file}\n{error}")
+            return
+        self.retry()
+
     def retry(self):
         if self.running or self.app.manga_busy:
             return
@@ -1228,7 +1252,7 @@ class TranslationQueue:
                 blocked_jobs.add(indices[id(job)])
         options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get(),
                         gcs_upload=self.app.gcs_upload.queue_config(self.app.komga_path.get())),
-                   self.app.komga_path.get(), self.app.skip_unchanged.get())
+                   self.app.komga_path.get(), True)
         threading.Thread(target=run_jobs, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()
         self.app.root.after(50, self.poll)

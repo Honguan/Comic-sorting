@@ -156,6 +156,8 @@ class WorkflowTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name).resolve()
         self.settings = self.folder / "settings.json"
+        # These tests cover the sequential flow; new installs default to the parallel one.
+        self.settings.write_text('{"bt_workflow": "normal"}', encoding="utf-8")
         self.patch = mock.patch.object(comic, "settings_path", return_value=self.settings)
         self.patch.start()
         self.root = tk.Tk()
@@ -399,6 +401,38 @@ class WorkflowTests(unittest.TestCase):
         (path / "result").mkdir(parents=True)
         (path / "result/1.png").write_bytes(b"image")
         return path
+
+    def test_force_export_rebuilds_only_the_selected_chapter(self):
+        import json
+        q = self.app.translation_queue
+        komga = self.folder / "Komga"
+        komga.mkdir()
+        self.app.komga_path.set(str(komga))
+        first, second = self.chapter("Chapter 1"), self.chapter("Chapter 2")
+        state = {f"Series/{p.name}": {"fingerprint": "f", "originalFingerprint": "o"} for p in (first, second)}
+        (komga / ".comic-sorting-state.json").write_text(json.dumps(state), encoding="utf-8")
+        q.jobs = [Job(first, "export", "done"), Job(second, "export", "done")]
+        q.render()
+        q.tree.selection_set(str(id(q.jobs[0])))
+        q.update_controls()
+        self.assertEqual(q.action_states["強制重新匯出"], "normal")
+        with mock.patch.object(q, "retry") as retry:
+            q.run_action("強制重新匯出")
+        retry.assert_called_once_with()
+        saved = json.loads((komga / ".comic-sorting-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["Series/Chapter 1"], {"originalFingerprint": "o"})
+        self.assertEqual(saved["Series/Chapter 2"], {"fingerprint": "f", "originalFingerprint": "o"})
+
+    def test_new_installation_defaults_to_parallel_workflow_in_settings(self):
+        self.settings.unlink()
+        window = tk.Toplevel(self.root)
+        app = comic.FileAggregatorApp(window)
+        self.assertEqual(app.translation_queue.workflow_mode(), "parallel")
+        widget = app.translation_queue.workflow_choice
+        while widget.master is not None and widget.master not in (app.queue_tab, app.settings_tab):
+            widget = widget.master
+        self.assertIs(widget.master, app.settings_tab)
+        self.assertNotIn(app.translation_queue.workflow_group, app.translation_queue.footer_buttons)
 
     def test_queue_move_to_edges_preserves_order_selection_and_settings(self):
         import json
@@ -2172,7 +2206,7 @@ class WorkflowTests(unittest.TestCase):
                     root.update()
                     widgets = (app.library_menu, app.enqueue_button, *q.step_buttons.values(),
                                q.start_button, q.pause_button, q.stop_button,
-                               q.operations_button, q.view_button, q.workflow_choice)
+                               q.operations_button, q.view_button)
                     self.assertTrue(q.tree.bbox(str(id(q.jobs[-1]))))  # every queued job stays visible
                     for widget in widgets:
                         self.assertTrue(widget.winfo_ismapped())
@@ -2187,7 +2221,7 @@ class WorkflowTests(unittest.TestCase):
                     for index in range(5):
                         q.workflow_menu.invoke(index)
                         root.update()
-                        for widget in (q.workflow_choice, q.start_button, q.pause_button, q.stop_button):
+                        for widget in (q.start_button, q.pause_button, q.stop_button):
                             self.assertTrue(widget.winfo_ismapped())
                             self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
                             self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),

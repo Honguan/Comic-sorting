@@ -79,7 +79,6 @@ class FileAggregatorApp:
         self.manga_busy = False
         self.base_path = tk.StringVar(value=settings.get("manga_path", ""))
         self.komga_path = tk.StringVar(value=settings.get("komga_path", ""))
-        self.skip_unchanged = tk.BooleanVar(value=settings.get("skip_unchanged", True) is True)
         self.export_webp = tk.BooleanVar(value=settings.get("export_webp") is True)
         self.remove_sources_after_aggregate = tk.BooleanVar(
             value=settings.get("remove_sources_after_aggregate") is True)
@@ -310,12 +309,9 @@ class FileAggregatorApp:
         self.browse_komga_button = ttk.Button(
             komga_row, text=tr("瀏覽"), command=self.browse_komga)
         self.browse_komga_button.pack(side="left", padx=px(6, 0))
-        self.skip_checkbox = ttk.Checkbutton(
-            export, text=tr("已存在且來源未變更時跳過"), variable=self.skip_unchanged, command=self.save_settings)
-        self.skip_checkbox.pack(anchor="w", pady=px(6, 0))
         self.webp_checkbox = ttk.Checkbutton(
             export, text=tr("PNG/JPG 轉成 WebP"), variable=self.export_webp, command=self.save_settings)
-        self.webp_checkbox.pack(anchor="w")
+        self.webp_checkbox.pack(anchor="w", pady=px(6, 0))
 
     def remember_window_size(self, event):
         if event.widget != self.root:
@@ -334,7 +330,6 @@ class FileAggregatorApp:
                 "komga_path": self.komga_path.get(),
                 "remove_sources_after_aggregate": self.remove_sources_after_aggregate.get(),
                 "keep_last_source": self.keep_last_source.get(),
-                "skip_unchanged": self.skip_unchanged.get(),
                 "export_webp": self.export_webp.get(),
                 "series_sort": self.series_sort,
                 "series_sort_descending": self.series_sort_descending,
@@ -458,7 +453,7 @@ class FileAggregatorApp:
                        self.aggregate_button,
                        self.aggregate_start_entry, self.aggregate_end_entry, self.aggregate_translate_button,
                        self.remove_sources_checkbox, self.keep_last_source_checkbox,
-                       self.komga_entry, self.browse_komga_button, self.skip_checkbox):
+                       self.komga_entry, self.browse_komga_button):
             widget.configure(state=state)
         if hasattr(self, "translation_queue"):
             self.translation_queue.update_controls()
