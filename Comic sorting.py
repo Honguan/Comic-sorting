@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
 from translation_queue import TranslationQueue
 from gcs_upload import GcsUploadPanel
+from pane_zoom import PaneZoom
 from app_logging import configure_logging, logger, log_path, redact
 import ui_theme
 from ui_theme import SEARCH_DELAY, TreeTooltip, apply_theme, autohide, px, restart_after
@@ -112,6 +113,7 @@ class FileAggregatorApp:
         self.panes = ttk.Panedwindow(self.root, orient="horizontal")
         self.panes.pack(fill="both", expand=True, padx=px(10), pady=px(8))
         self.panes.bind("<Map>", self.initialize_panes)
+        self.pane_zoom = PaneZoom(self.panes, self.root, self.finish_pane_layout)
         manga = ttk.Frame(self.panes, padding=px(8), width=px(360))
         # A pane's size request resets its sash, so content re-layout must not reopen a collapsed library.
         manga.pack_propagate(False)
@@ -203,7 +205,7 @@ class FileAggregatorApp:
         self.scan_status_label = ttk.Label(scan_row, textvariable=self.scan_status_text, wraplength=px(300), style="Muted.TLabel")
         self.scan_status_label.pack(side="left", fill="x", expand=True)
         self.scan_status_label.bind("<Configure>", lambda event: self.scan_status_label.configure(wraplength=event.width)
-                                    if event.width > 100 and self.translation_queue.sash_after is None else None)
+                                    if event.width > 100 and not self.pane_zoom.animating else None)
         ttk.Label(manga_footer, textvariable=self.selection_text, style="Muted.TLabel").pack(anchor="w", pady=px(4, 0))
 
 
@@ -345,7 +347,7 @@ class FileAggregatorApp:
             return
         if self.save_settings():
             logger.info("application_close")
-            self.translation_queue.cancel_sash_animation()
+            self.pane_zoom.cancel()
             self.root.destroy()
 
     def browse(self):
@@ -401,6 +403,10 @@ class FileAggregatorApp:
         self.enqueue_button.configure(state="normal" if not busy and self.folder_tree.selection() else "disabled")
         # Library cleanup also reads the Komga state file the queue is updating.
         self.tools_menu.entryconfigure(self.tools_menu.index("清理已匯出快取"), state="disabled" if busy else "normal")
+
+    def finish_pane_layout(self):
+        for widget in (self.folder_tree, self.scan_status_label, *self.translation_queue.resize_widgets):
+            widget.event_generate("<Configure>", width=widget.winfo_width())
 
     def show_tab(self, tab):
         self.work_tabs.select(tab)
@@ -659,7 +665,7 @@ class FileAggregatorApp:
     get_folders_with_numbers = staticmethod(get_folders_with_numbers)
 
     def fit_folder_columns(self, event):
-        if self.translation_queue.sash_after is not None:
+        if self.pane_zoom.animating:
             return
         width = event.width - 4
         if width < 100 or getattr(self, "_library_width", None) == width:

@@ -430,6 +430,8 @@ while True:
             imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
             imported |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
             self.assertFalse(imported & set(layers[index + 1:]), name)  # Lower layers never import upper ones.
+        # The queue panel leaves the main window's split layout to the window (pane_zoom).
+        self.assertNotIn('panes', (root / 'translation_queue.py').read_text(encoding='utf-8'))
 
     def test_parallel_phase_crash_fails_running_job_with_raw_unknown_error(self):
         from queue_errors import error_info

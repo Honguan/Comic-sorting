@@ -97,7 +97,7 @@ py -3.10 -m PyInstaller --clean --noconfirm "Comic sorting.spec"
 
 輸出：`dist/Comic sorting.exe`。GitHub Actions 對 `main` 與 PR 執行測試及建置，`v*` 標籤觸發 Release。
 
-核心檔案：`Comic sorting.py`（主視窗與事件）、`comic_core.py`（掃描與檔案操作）、`queue_worker.py`（單程序工作執行）、`queue_markers.py`（章節前處理／翻譯標記）、`queue_phases.py`（只跑前處理／只翻譯）、`queue_parallel.py`（佇列入口與並行流程）、`gcs_client.py`（GCS 上傳，無介面）、`gcs_upload.py`（GCS 設定與上傳視窗）、`translation_queue.py`（佇列介面）、`bt_adapter.py`（BallonsTranslator 公開介面轉接）、`queue_history.py`（歷史查詢與分頁）。並行佇列由前處理與翻譯兩個工作執行器組成；設定與歷史資料格式不變。
+核心檔案：`Comic sorting.py`（主視窗與事件）、`comic_core.py`（掃描與檔案操作）、`queue_worker.py`（單程序工作執行）、`queue_markers.py`（章節前處理／翻譯標記）、`queue_phases.py`（只跑前處理／只翻譯）、`queue_parallel.py`（佇列入口與並行流程）、`gcs_client.py`（GCS 上傳，無介面）、`gcs_upload.py`（GCS 設定與上傳視窗）、`translation_queue.py`（佇列介面）、`pane_zoom.py`（放大／還原佇列的分隔線動畫）、`bt_adapter.py`（BallonsTranslator 公開介面轉接）、`queue_history.py`（歷史查詢與分頁）。並行佇列由前處理與翻譯兩個工作執行器組成；設定與歷史資料格式不變。
 
 效能量測：`py -3.10 -X utf8 benchmarks/benchmark_refactor.py`。只用合成資料，不執行翻譯；[重構與驗證報告](docs/refactor-2026-10-01.md) 記錄功能覆蓋、前後量測與限制。
 

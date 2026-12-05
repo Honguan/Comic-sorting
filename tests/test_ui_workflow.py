@@ -436,17 +436,17 @@ class WorkflowTests(SharedTkTestCase):
 
         def advance(seconds=.016):
             clock[0] += seconds
-            callbacks.pop(q.sash_after)()
+            callbacks.pop(self.app.pane_zoom.after)()
             self.root.update_idletasks()  # Layout only: per-frame redraws made these tests slow.
 
         def finish():
             for _ in range(200):
-                if q.sash_after is None:
+                if self.app.pane_zoom.after is None:
                     return
                 advance(.05)  # The damped step is exact for any frame length; long frames settle in fewer redraws.
             self.fail('sash animation did not settle')
 
-        with mock.patch('translation_queue.time.monotonic', side_effect=lambda: clock[0]), \
+        with mock.patch('pane_zoom.time.monotonic', side_effect=lambda: clock[0]), \
                 mock.patch.object(self.root, 'after', side_effect=schedule), \
                 mock.patch.object(self.root, 'after_cancel', side_effect=lambda handle: callbacks.pop(handle, None)):
             yield advance, finish
@@ -2222,10 +2222,10 @@ class WorkflowTests(SharedTkTestCase):
         panes.sashpos(0, 300)
         self.root.update()
         with self.fake_sash_clock() as (advance, finish):
-            q.animate_sash(0)
+            self.app.pane_zoom.animate(0)
             advance(.06)
             before = panes.sashpos(0)
-            q.animate_sash(300)
+            self.app.pane_zoom.animate(300)
             advance(.005)
             self.assertLess(panes.sashpos(0), before, 'reversal must decelerate existing motion first')
             ratio = 300 / panes.winfo_width()
@@ -2247,9 +2247,9 @@ class WorkflowTests(SharedTkTestCase):
         height = self.app.folder_details_label.winfo_reqheight()
         with mock.patch.object(q.tree, 'column', wraps=q.tree.column) as columns, \
                 self.fake_sash_clock() as (advance, finish):
-            q.toggle_queue_size()
+            self.app.pane_zoom.toggle()
             advance(.06)
-            self.assertIsNotNone(q.sash_after)
+            self.assertIsNotNone(self.app.pane_zoom.after)
             self.assertFalse(any('width' in call.kwargs for call in columns.call_args_list))
             self.assertEqual(self.app.folder_details_label.winfo_reqheight(), height)
             finish()
@@ -2265,8 +2265,8 @@ class WorkflowTests(SharedTkTestCase):
         before = q.tree.winfo_width()
         ratio = panes.sashpos(0) / panes.winfo_width()
         with self.fake_sash_clock() as (advance, finish):
-            q.toggle_queue_size()
-            self.assertIsNotNone(q.sash_after)
+            self.app.pane_zoom.toggle()
+            self.assertIsNotNone(self.app.pane_zoom.after)
             finish()
             self.assertEqual(panes.sashpos(0), 0)
             self.assertGreater(q.tree.winfo_width(), before)
@@ -2278,37 +2278,37 @@ class WorkflowTests(SharedTkTestCase):
             self.root.geometry('900x700')
             self.root.update()
             self.assertEqual(panes.sashpos(0), 0)
-            q.toggle_queue_size()
+            self.app.pane_zoom.toggle()
             finish()
             self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.01)
             # Rapid reversal resumes from the current frame and restores the same ratio.
-            q.toggle_queue_size()
+            self.app.pane_zoom.toggle()
             advance()
-            q.toggle_queue_size()
+            self.app.pane_zoom.toggle()
             finish()
             self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.01)
         panes.sashpos(0, 200)
         self.root.update()
         self.assertEqual(panes.sashpos(0), 200)
-        q.toggle_queue_size()
-        handle = q.sash_after
+        self.app.pane_zoom.toggle()
+        handle = self.app.pane_zoom.after
         self.assertIsNotNone(handle)
         panes.event_generate('<ButtonPress-1>', x=panes.sashpos(0), y=10)
         panes.event_generate('<ButtonRelease-1>', x=panes.sashpos(0), y=10)
-        self.assertIsNone(q.sash_after)
-        self.assertIsNone(q.queue_restore_ratio)
-        self.assertEqual(q.sash_velocity, 0)
+        self.assertIsNone(self.app.pane_zoom.after)
+        self.assertIsNone(self.app.pane_zoom.restore_ratio)
+        self.assertEqual(self.app.pane_zoom.velocity, 0)
         self.assertNotIn(handle, self.root.tk.call('after', 'info'))
         panes.sashpos(0, 200)
         self.root.update()
         self.assertEqual(panes.sashpos(0), 200)
-        q.toggle_queue_size()
-        handle = q.sash_after
+        self.app.pane_zoom.toggle()
+        handle = self.app.pane_zoom.after
         with mock.patch.object(self.app, 'save_settings', return_value=True), \
                 mock.patch.object(self.root, 'destroy') as destroy:
             self.app.close()
             destroy.assert_called_once()
-        self.assertIsNone(q.sash_after)
+        self.assertIsNone(self.app.pane_zoom.after)
         self.assertNotIn(handle, self.root.tk.call('after', 'info'))
 
 

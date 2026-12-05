@@ -6,7 +6,6 @@ import uuid
 import queue
 import threading
 import time
-import math
 import subprocess
 import os
 import tkinter as tk
@@ -179,13 +178,6 @@ class TranslationQueue:
         ttk.Button(search_row, text="清除", width=0, command=lambda: self.search.set("")).pack(side="left", padx=px(4))
         self.search_count = tk.StringVar()
         ttk.Label(search_row, textvariable=self.search_count).pack(side="left")
-        self.queue_restore_ratio = None
-        self.last_library_ratio = None
-        self.sash_after = None
-        self.sash_velocity = 0.0
-        app.panes.bind("<ButtonPress-1>", self.cancel_sash_animation, add="+")
-        app.panes.bind("<Configure>", lambda _event: app.panes.sashpos(0, 0)
-                       if self.queue_restore_ratio is not None and self.sash_after is None else None, add="+")
 
         tree_frame = ttk.Frame(box)
         tree_frame.pack(fill="both", expand=True, pady=px(4))
@@ -270,7 +262,7 @@ class TranslationQueue:
         summary_label = ttk.Label(footer, textvariable=self.summary_preview, wraplength=px(650), style="Muted.TLabel")
         summary_label.pack(fill="x", pady=px(2, 0))
         summary_label.bind("<Configure>", lambda event: summary_label.configure(wraplength=event.width)
-                           if event.width > 100 and self.sash_after is None else None)
+                           if event.width > 100 and not self.app.pane_zoom.animating else None)
         self.total = ttk.Progressbar(footer)
         self.total.pack(fill="x")
         self.label = tk.StringVar(value="BallonsTranslator：待命")
@@ -282,8 +274,8 @@ class TranslationQueue:
         stage_label = ttk.Label(elapsed_row, textvariable=self.label, width=1, wraplength=px(300))
         stage_label.pack(side="left", fill="x", expand=True, padx=px(0, 8))
         stage_label.bind("<Configure>", lambda event: stage_label.configure(wraplength=event.width)
-                         if event.width > 100 and self.sash_after is None else None)
-        self.resize_widgets = (app.folder_tree, self.tree, app.scan_status_label, summary_label, stage_label)
+                         if event.width > 100 and not self.app.pane_zoom.animating else None)
+        self.resize_widgets = (self.tree, summary_label, stage_label)  # Re-measured after a zoom settles.
         progress_grid.columnconfigure(1, weight=1)
         self.bt_bars = {}
         self.bt_labels = {}
@@ -321,9 +313,9 @@ class TranslationQueue:
         self.view_menu.add_command(label="佇列摘要", command=lambda: messagebox.showinfo(
             "佇列摘要", self.summary.get().replace("｜", "\n").replace(" | ", "\n")))
         self.view_menu.add_separator()
-        self.view_menu.add_command(label="放大佇列", command=self.toggle_queue_size)
+        self.view_menu.add_command(label="放大佇列", command=app.pane_zoom.toggle)
         self.view_menu.configure(postcommand=lambda: self.view_menu.entryconfigure(
-            "end", label="放大佇列" if self.queue_restore_ratio is None else "還原佇列大小"))
+            "end", label="還原佇列大小" if app.pane_zoom.zoomed else "放大佇列"))
         self.view_button.configure(menu=self.view_menu)
 
     def restore_jobs(self, records):
@@ -338,69 +330,6 @@ class TranslationQueue:
             elif status not in STATUSES:
                 status = "pending"
             self.jobs.append(Job(Path(record["path"]).resolve(), record["action"], status, error))
-
-    def toggle_queue_size(self):
-        panes = self.app.panes
-        if self.queue_restore_ratio is None:
-            if self.sash_after is None:
-                self.last_library_ratio = panes.sashpos(0) / max(1, panes.winfo_width())
-            self.queue_restore_ratio = self.last_library_ratio or .30
-            target = 0
-        else:
-            target = round(self.queue_restore_ratio * panes.winfo_width())
-            self.queue_restore_ratio = None
-        self.animate_sash(target)
-
-    def finish_sash_layout(self):
-        for widget in self.resize_widgets:
-            widget.event_generate("<Configure>", width=widget.winfo_width())
-
-    def cancel_sash_animation(self, _event=None):
-        if self.sash_after is not None:
-            self.app.root.after_cancel(self.sash_after)
-            self.sash_after = None
-        self.sash_velocity = 0.0
-        self.queue_restore_ratio = None
-        self.finish_sash_layout()
-
-    def animate_sash(self, target):
-        if self.sash_after is not None:
-            self.app.root.after_cancel(self.sash_after)
-        else:
-            self.sash_velocity = 0.0
-        panes = self.app.panes
-        position, previous = float(panes.sashpos(0)), time.monotonic()
-        ratio = target / max(1, panes.winfo_width())
-        if not panes.winfo_ismapped():
-            panes.sashpos(0, target)
-            self.sash_after = None
-            self.sash_velocity = 0.0
-            return
-        def step():
-            nonlocal position, previous
-            now = time.monotonic()
-            delta, previous = max(0, now - previous), now
-            goal = round(ratio * panes.winfo_width())
-            # Critically damped motion preserves velocity when the target reverses.
-            offset = position - goal
-            impulse = self.sash_velocity + 34 * offset
-            decay = math.exp(-34 * delta)
-            position = goal + (offset + impulse * delta) * decay
-            self.sash_velocity = (self.sash_velocity - 34 * impulse * delta) * decay
-            bounded = min(panes.winfo_width(), max(0, position))
-            if bounded != position:
-                position, self.sash_velocity = bounded, 0.0
-            if abs(position - goal) < .5 and abs(self.sash_velocity) < 12:
-                panes.sashpos(0, goal)
-                self.sash_after = None
-                self.sash_velocity = 0.0
-                self.finish_sash_layout()
-                return
-            if panes.sashpos(0) != round(position):
-                panes.sashpos(0, round(position))
-            delay = max(1, 16 - round((time.monotonic() - now) * 1000))
-            self.sash_after = self.app.root.after(delay, step)
-        step()
 
     def popup_panel(self, title):
         """Popup content and the function that shows or hides it."""
@@ -582,7 +511,7 @@ class TranslationQueue:
         self.bt_labels[name].set(text)
 
     def fit_columns(self, event):
-        if self.sash_after is not None:
+        if self.app.pane_zoom.animating:
             return
         width = event.width - 4
         if width < 100 or getattr(self, "_queue_width", None) == width:
