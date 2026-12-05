@@ -721,6 +721,51 @@ class WorkflowTests(SharedTkTestCase):
         app.on_tree_select()
         self.assertTrue(app.enqueue_button.instate(["disabled"]))
 
+    def test_dragging_library_selection_onto_queue_adds_it(self):
+        from types import SimpleNamespace
+        app, q, tree = self.app, self.app.translation_queue, self.app.folder_tree
+        base = self.folder / "Comics"
+        paths = []
+        for number in (1, 2, 3):
+            path = base / "Series" / f"Chapter {number}"
+            path.mkdir(parents=True)
+            (path / "1.png").write_bytes(b"image")
+            paths.append(path)
+        app.base_path.set(str(base))
+        app.apply_scan_data(base, app.scan_folder_data(base))
+        parent = tree.get_children()[0]
+        tree.item(parent, open=True)
+        chapters = tree.get_children(parent)
+        self.root.deiconify()
+        self.root.geometry("1200x800")
+        self.root.update()
+        x, y, _w, h = tree.bbox(chapters[0], "#0")
+        x, y = x + _w // 2, y + h // 2
+
+        def event(dx=0, state=0):
+            return SimpleNamespace(x=x, y=y, x_root=1000 + dx, y_root=500, state=state)
+
+        def drag(target, dx=40):
+            app.begin_chapter_drag(event())
+            app.drag_chapters(event(4))  # under the threshold: not a drag yet
+            with mock.patch.object(self.root, "winfo_containing", return_value=target):
+                app.drag_chapters(event(dx))
+                self.assertEqual(str(tree.cget("cursor")), "plus" if target is q.tree else "no")
+                app.drop_chapters(event(dx))
+            self.assertEqual(str(tree.cget("cursor")), "")
+
+        tree.selection_set(chapters[:2])
+        with mock.patch.object(q, "start") as start:
+            drag(tree)
+            self.assertEqual(q.jobs, [])
+            self.assertEqual(tree.selection(), chapters[:2])
+            drag(q.tree)
+            self.assertEqual([job.path for job in q.jobs], paths[:2])
+            start.assert_not_called()
+        app.begin_chapter_drag(event())
+        app.drop_chapters(event())  # a plain click on a selected row still selects only that row
+        self.assertEqual(tree.selection(), chapters[:1])
+
     def test_steps_after_export_follow_the_export_switch(self):
         q = self.app.translation_queue
         q.export.set(False)

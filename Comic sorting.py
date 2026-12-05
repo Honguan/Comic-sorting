@@ -182,6 +182,10 @@ class FileAggregatorApp:
         self.folder_tree.bind("<Configure>", self.fit_folder_columns)
         self.folder_tree.bind("<<TreeviewSelect>>", self.on_tree_select)
         self.folder_tree.bind("<Double-1>", self.add_chapter_to_queue)
+        self.chapter_drag = None
+        self.folder_tree.bind("<ButtonPress-1>", self.begin_chapter_drag)
+        self.folder_tree.bind("<B1-Motion>", self.drag_chapters)
+        self.folder_tree.bind("<ButtonRelease-1>", self.drop_chapters)
         copy_paths = bind_table_shortcuts(self.folder_tree, self.selected_chapters)
         self.root.bind("<Control-f>", bind_search_shortcuts(
             self.search_entry, self.search_text, self.apply_filter, self.folder_tree))
@@ -220,7 +224,7 @@ class FileAggregatorApp:
         self.enqueue_button = ttk.Button(actions, text="加入佇列", style="Accent.TButton",
                                          command=lambda: self.translation_queue.add_selected())
         self.enqueue_button.pack(side="right", padx=px(8, 0))
-        hint = ttk.Label(actions, text="在左側漫畫庫選取章節；綠色為已翻譯，只會匯出、不會重翻",
+        hint = ttk.Label(actions, text="在左側漫畫庫選取章節，或直接拖曳到這裡；綠色為已翻譯，只會匯出、不會重翻",
                          style="Muted.TLabel", width=1, wraplength=px(300))
         hint.pack(side="left", fill="x", expand=True)
         hint.bind("<Configure>", lambda event: hint.configure(wraplength=event.width) if event.width > 100 else None)
@@ -668,6 +672,50 @@ class FileAggregatorApp:
                 return "break"
             self.translation_queue.add_paths([item[1]])
             return "break"
+
+    def begin_chapter_drag(self, event):
+        self.chapter_drag = None
+        tree = self.folder_tree
+        item = tree.identify_row(event.y)
+        if tree.identify_region(event.x, event.y) not in ("tree", "cell") or item not in self.tree_items:
+            return
+        # Pressing an already selected row must not collapse a multi-selection before it is dragged.
+        keep = (item in tree.selection() and not event.state & 0x0005
+                and not tree.identify_element(event.x, event.y).endswith("indicator"))
+        self.chapter_drag = dict(start=(event.x_root, event.y_root), item=item, keep=keep, moved=False)
+        return "break" if keep else None
+
+    def drag_chapters(self, event):
+        drag = self.chapter_drag
+        if not drag:
+            return
+        if not drag["moved"] and abs(event.x_root - drag["start"][0]) + abs(event.y_root - drag["start"][1]) < px(8):
+            return "break"
+        drag["moved"] = True
+        self.folder_tree.configure(cursor="plus" if self.over_queue_tab(event) else "no")
+        return "break"
+
+    def drop_chapters(self, event):
+        drag, self.chapter_drag = self.chapter_drag, None
+        if not drag:
+            return
+        if not drag["moved"]:
+            if drag["keep"]:
+                self.folder_tree.selection_set(drag["item"])
+                self.folder_tree.focus(drag["item"])
+            return
+        self.folder_tree.configure(cursor="")
+        if self.over_queue_tab(event):
+            self.translation_queue.add_selected()
+        return "break"
+
+    def over_queue_tab(self, event):
+        try:
+            widget = self.root.winfo_containing(event.x_root, event.y_root)
+        except KeyError:  # Tk-internal windows have no tkinter wrapper
+            return False
+        tab = str(self.queue_tab)
+        return widget is not None and (str(widget) == tab or str(widget).startswith(tab + "."))
 
     get_folders_with_numbers = staticmethod(get_folders_with_numbers)
 
