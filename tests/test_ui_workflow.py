@@ -1260,7 +1260,7 @@ class WorkflowTests(SharedTkTestCase):
             q.pending_file_counts[str(id(job))] = None
             q.count_cache[job.path] = None
         q.update_summary()
-        self.assertEqual(q.summary_preview.get().splitlines()[0], '待執行 2 · 完成 1 · 需處理 1')
+        self.assertEqual(q.summary_preview.get().splitlines()[0], '佇列 4 項 · 待執行 2 · 完成 1 · 需處理 1')
         self.assertIn('頁數尚未確認', q.summary_preview.get())
         self.assertNotIn('待翻譯 0 頁', q.summary_preview.get())
         self.assertIn('頁數尚未確認', q.summary.get())
@@ -1277,17 +1277,14 @@ class WorkflowTests(SharedTkTestCase):
             q.count_cache[job.path] = count
         q.update_summary()
         self.assertIn('待翻譯 7 頁', q.summary_preview.get())
-        with mock.patch('translation_queue.messagebox.showinfo') as info:
-            q.view_menu.invoke(q.view_menu.index('佇列摘要'))
-        self.assertIn('待翻譯 7 頁', info.call_args.args[1])
-        self.assertNotIn('｜', info.call_args.args[1])
+        self.assertNotIn('｜', q.summary_preview.get())
         for job in pending:
             job.status = 'done'
         q.update_summary()
-        self.assertEqual(q.summary_preview.get(), '待執行 0 · 完成 3 · 需處理 1')
+        self.assertEqual(q.summary_preview.get(), '佇列 4 項 · 待執行 0 · 完成 3 · 需處理 1')
         q.jobs[-1].status = 'done'
         q.update_summary()
-        self.assertEqual(q.summary_preview.get(), '待執行 0 · 完成 4')
+        self.assertEqual(q.summary_preview.get(), '佇列 4 項 · 待執行 0 · 完成 4')
 
 
     def test_queue_columns_fit_window_and_selected_details_keep_full_path(self):
@@ -2405,7 +2402,12 @@ class WorkflowTests(SharedTkTestCase):
             self.root.update()
             self.assertTrue(q.bt_bars['OCR'].master.winfo_ismapped())
             self.assertTrue(self.app.enqueue_button.winfo_ismapped())
-            self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()), initial)
+            grid = q.bt_bars['OCR'].master
+            # The inline section takes its height from the queue list only, never from the library or steps.
+            self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()),
+                             (initial[0], initial[1], initial[2] - grid.winfo_height() - ui_theme.px(4)))
+            self.assertEqual(q.view_menu.entrycget(q.view_menu.index('各階段進度'), 'label'), '各階段進度')
+            self.assertTrue(q.show_progress.get())
             q.toggle_progress()
             self.root.update()
             self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()), initial)
@@ -2424,6 +2426,7 @@ class WorkflowTests(SharedTkTestCase):
         self.root.update()
         progress_grid = q.bt_bars['OCR'].master
         self.assertFalse(progress_grid.winfo_ismapped())
+        collapsed_height = q.tree.winfo_height()
         q.toggle_progress()
         self.root.update()
         self.assertTrue(progress_grid.winfo_ismapped())
@@ -2435,7 +2438,8 @@ class WorkflowTests(SharedTkTestCase):
         q.toggle_progress()
         self.root.update()
         self.assertFalse(progress_grid.winfo_ismapped())
-        self.assertEqual(q.tree.winfo_height(), expanded_height)
+        self.assertLess(expanded_height, collapsed_height)
+        self.assertEqual(q.tree.winfo_height(), collapsed_height)
         self.assertTrue(q.view_button.winfo_ismapped())
         for event in [('bt_progress', 'OCR', 50, 24, 48, '01:00'),
                       ('stage_time', 0, 'OCR', 60),
@@ -2480,11 +2484,10 @@ class WorkflowTests(SharedTkTestCase):
         with mock.patch.object(translation_queue.filedialog, 'askdirectory', return_value=str(chapter)):
             q.add_directory()
         self.assertEqual([job.path for job in q.jobs], [chapter])
-        index = next(i for i in range(q.view_menu.index('end') + 1)
-                     if q.view_menu.type(i) == 'command' and q.view_menu.entrycget(i, 'label') == '佇列摘要')
-        with mock.patch.object(translation_queue.messagebox, 'showinfo') as info:
-            q.view_menu.invoke(index)
-        self.assertEqual(info.call_args.args[1].splitlines()[0], '佇列 1 項')
+        labels = [q.view_menu.entrycget(i, 'label') for i in range(q.view_menu.index('end') + 1)
+                  if q.view_menu.type(i) != 'separator']
+        self.assertNotIn('佇列摘要', labels)  # the full summary is shown in the footer instead
+        self.assertTrue(q.summary_preview.get().startswith('佇列 1 項 · 待執行 1'))
         komga = self.folder / 'Komga'
         with mock.patch.object(comic.filedialog, 'askdirectory', return_value=str(komga)):
             self.app.browse_komga()

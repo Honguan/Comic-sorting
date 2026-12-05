@@ -361,8 +361,11 @@ class UIImprovementsTests(SharedTkTestCase):
                     self.assertGreater(widget.winfo_width(), 1)
                     self.assertLessEqual(widget.winfo_rootx() - window.winfo_rootx() + widget.winfo_reqwidth(), 820, str(widget))
                     self.assertLessEqual(widget.winfo_rooty() - window.winfo_rooty() + widget.winfo_reqheight(), 640, str(widget))
+            app.work_tabs.select(app.queue_tab)
+            self.root.update()
             for content in (app.translation_queue.bt_bars['OCR'].master,):
                 popup = content.winfo_toplevel()
+                self.assertIs(popup, window)  # shown inline in the queue tab, not in its own window
                 for widget in content.winfo_children():
                     self.assertTrue(widget.winfo_ismapped(), str(widget))
                     self.assertLessEqual(widget.winfo_rootx() + widget.winfo_reqwidth(),

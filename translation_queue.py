@@ -300,7 +300,10 @@ class TranslationQueue:
         elapsed_row = ttk.Frame(footer)
         elapsed_row.pack(fill="x", pady=px(2, 0))
         details_row.pack(fill="x")
-        progress_grid, self.toggle_progress = self.popup_panel("各階段進度")
+        progress_grid = ttk.Frame(footer)
+        self.show_progress = tk.BooleanVar(value=False)
+        self.apply_progress = lambda: (progress_grid.pack(fill="x", pady=px(4, 0), before=details_row)
+                                       if self.show_progress.get() else progress_grid.pack_forget())
         stage_label = ttk.Label(elapsed_row, textvariable=self.label, width=1, wraplength=px(300))
         stage_label.pack(side="left", fill="x", expand=True, padx=px(0, 8))
         stage_label.bind("<Configure>", lambda event: stage_label.configure(wraplength=event.width)
@@ -319,7 +322,7 @@ class TranslationQueue:
         self.build_view_menu()
 
     def build_stage_progress(self, progress_grid):
-        progress_grid.columnconfigure(1, weight=1)
+        progress_grid.columnconfigure(2, weight=1)
         self.bt_bars = {}
         self.bt_labels = {}
         self.bt_progress = {}
@@ -328,27 +331,24 @@ class TranslationQueue:
         self.bt_job_indices = {}
         self.time_labels = {}
         for row, name in enumerate(BT_STAGES):
-            line = row * 3
-            ttk.Label(progress_grid, text=name).grid(row=line, column=0, sticky="w", padx=px(0, 8))
-            self.bt_bars[name] = ttk.Progressbar(progress_grid)
-            self.bt_bars[name].grid(row=line + 1, column=0, columnspan=2, sticky="ew", pady=px(2, 0))
+            ttk.Label(progress_grid, text=name).grid(row=row, column=0, sticky="w", padx=px(0, 8))
+            self.bt_bars[name] = ttk.Progressbar(progress_grid, length=px(120))
+            self.bt_bars[name].grid(row=row, column=1, sticky="ew", pady=px(2), padx=px(0, 8))
             self.bt_labels[name] = tk.StringVar()
-            detail = ttk.Label(progress_grid, textvariable=self.bt_labels[name], width=1, wraplength=px(700))
-            detail.grid(row=line + 2, column=0, columnspan=2, sticky="ew", pady=px(0, 8))
+            detail = ttk.Label(progress_grid, textvariable=self.bt_labels[name], width=1,
+                               wraplength=px(500), style="Muted.TLabel")
+            detail.grid(row=row, column=2, sticky="ew")
             detail.bind("<Configure>", lambda event, label=detail: label.configure(wraplength=event.width)
-                        if event.width > 100 else None)
+                        if event.width > 100 and not self.app.pane_zoom.animating else None)
             self.time_labels[name] = tk.StringVar(value="累計耗時：{0}".format('—'))
             ttk.Label(progress_grid, textvariable=self.time_labels[name], style="Muted.TLabel").grid(
-                row=line, column=1, sticky="e", padx=px(8, 0))
+                row=row, column=3, sticky="e", padx=px(8, 0))
 
     def build_view_menu(self):
         app = self.app
         self.view_menu = tk.Menu(self.view_button, tearoff=False)
-        self.view_menu.add_command(label="各階段進度", command=self.toggle_progress)
+        self.view_menu.add_checkbutton(label="各階段進度", variable=self.show_progress, command=self.apply_progress)
         self.view_menu.add_command(label="歷史紀錄", command=self.open_history)
-        self.view_menu.add_separator()
-        self.view_menu.add_command(label="佇列摘要", command=lambda: messagebox.showinfo(
-            "佇列摘要", self.summary.get().replace("｜", "\n").replace(" | ", "\n")))
         self.view_menu.add_separator()
         self.view_menu.add_command(label="放大佇列", command=app.pane_zoom.toggle)
         self.view_menu.configure(postcommand=lambda: self.view_menu.entryconfigure(
@@ -368,26 +368,9 @@ class TranslationQueue:
                 status = "pending"
             self.jobs.append(Job(Path(record["path"]).resolve(), record["action"], status, error))
 
-    def popup_panel(self, title):
-        """Popup content and the function that shows or hides it."""
-        popup = tk.Toplevel(self.root)
-        popup.title(title)
-        popup.geometry(f"{px(1000)}x{px(380)}")
-        popup.minsize(px(760), px(340))
-        popup.withdraw()
-        content = ttk.Frame(popup, padding=px(12))
-        def toggle():
-            if content.winfo_manager():
-                content.pack_forget()
-                popup.withdraw()
-            else:
-                content.pack(fill="both", expand=True)
-                popup.deiconify()
-                popup.lift()
-        popup.protocol("WM_DELETE_WINDOW", toggle)
-        return content, toggle
-
-
+    def toggle_progress(self):
+        self.show_progress.set(not self.show_progress.get())
+        self.apply_progress()
 
     def open_history(self):
         if self.history_window and self.history_window.winfo_exists():
@@ -839,9 +822,11 @@ class TranslationQueue:
         attention = sum(j.status in ("failed", "cancelled", "blocked") for j in self.jobs)
         self.summary.set("佇列 {0} 項｜待執行 {1}｜完成 {2}｜需處理 {3}".format(
             len(self.jobs), pending, done, attention) + retries + files + notes)
-        preview = "待執行 {0} · 完成 {1}".format(pending, done)
+        preview = "佇列 {0} 項 · 待執行 {1} · 完成 {2}".format(len(self.jobs), pending, done)
         if attention:
             preview += " · 需處理 {0}".format(attention)
+        if failures:
+            preview += " · 失敗 {0}".format(failures)
         if counts:
             pages = files.lstrip("｜ |") if any(count is not None for count in counts) else "頁數尚未確認"
             preview += "\n" + pages + notes
