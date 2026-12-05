@@ -2,7 +2,6 @@
 import re
 
 from app_logging import redact
-from ui_language import TRANSLATIONS, tr
 
 
 # Specific causes precede wrapper errors and generic HTTP/exit codes.
@@ -83,7 +82,7 @@ def error_info(status: str, error: str) -> tuple[str, str]:
         code = 'QUEUE_BLOCKED'
     elif status == 'cancelled':
         key = '上次執行中斷，請確認結果後重試'
-        code = ('RUN_INTERRUPTED' if error in (key, *TRANSLATIONS.get(key, {}).values())
+        code = ('RUN_INTERRUPTED' if error == key
                 else 'USER_CANCELLED')
     else:
         # Ignore info/warning logs and Python source lines in tracebacks: they may
@@ -96,8 +95,7 @@ def error_info(status: str, error: str) -> tuple[str, str]:
         if not code:
             for local_code, _, keys in LOCAL_ERRORS:
                 if any(prefix and prefix in text for key in keys
-                       for wording in (key, *TRANSLATIONS.get(key, {}).values())
-                       for prefix in [wording.split('{', 1)[0]]):
+                       for prefix in [key.split('{', 1)[0]]):
                     code = local_code
                     break
         if not code:
@@ -122,7 +120,17 @@ def error_info(status: str, error: str) -> tuple[str, str]:
                 code = 'PIPELINE_STOPPED'
             else:
                 code = 'RUN_WARNING' if status == 'done_warning' else 'UNKNOWN_ERROR'
-    return code, tr(REASONS[code])
+    return code, REASONS[code]
+
+
+def error_summary(status: str, error: str) -> str:
+    """Queue text: the classified reason, or the raw message's last line when no rule matched."""
+    code, reason = error_info(status, error)
+    if code in ('UNKNOWN_ERROR', 'RUN_WARNING'):
+        lines = [line.strip() for line in redact(str(error)).splitlines() if line.strip()]
+        if lines:
+            return re.sub(r'^\w+(?:Error|Exception): ', '', lines[-1])
+    return reason
 
 
 def error_details(status: str, error: str) -> str:

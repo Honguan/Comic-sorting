@@ -1,13 +1,9 @@
 import unittest
 
 from queue_errors import REASONS, error_details, error_info
-from ui_language import LANGUAGES, TRANSLATIONS, set_language, tr
 
 
 class QueueErrorTests(unittest.TestCase):
-    def tearDown(self):
-        set_language('zh-TW')
-
     def test_real_diagnostics_distinguish_causes_from_wrappers(self):
         cases = (
             ('CodexSignInRequiredError: Sign in to Codex', 'LLM_AUTH'),
@@ -64,7 +60,7 @@ class QueueErrorTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertEqual(error_info('failed', message), (code, REASONS[code]))
 
-    def test_local_errors_classify_in_all_supported_languages(self):
+    def test_local_errors_classify(self):
         cases = {
             '請設定有效的 BallonsTranslator 安裝目錄及其 Python 執行檔': 'BT_INSTALL',
             '請選擇既有 BallonsTranslator config JSON': 'JSON_INVALID',
@@ -77,14 +73,10 @@ class QueueErrorTests(unittest.TestCase):
             'CBZ 內容損壞': 'CBZ_INVALID',
             '不允許刪除系列目錄外或符號連結資料夾': 'UNSAFE_PATH',
         }
-        for language in LANGUAGES:
-            set_language(language)
-            for source, code in cases.items():
-                with self.subTest(language=language, code=code):
-                    self.assertEqual(error_info('failed', tr(source).format(20))[0], code)
-            for reason in REASONS.values():
-                self.assertIn(reason, TRANSLATIONS)
-                self.assertEqual(error_info('failed', 'at capacity')[1], tr(REASONS['LLM_CAPACITY']))
+        for source, code in cases.items():
+            with self.subTest(code=code):
+                self.assertEqual(error_info('failed', source.format(20))[0], code)
+        self.assertEqual(error_info('failed', 'at capacity')[1], REASONS['LLM_CAPACITY'])
 
     def test_status_retry_and_unknown_error_keep_truthful_details(self):
         for status in ('pending', 'running', 'done'):
@@ -100,3 +92,12 @@ class QueueErrorTests(unittest.TestCase):
         self.assertNotIn('Something unexpected:', details)
         self.assertNotIn('a' * 40, details)
         self.assertEqual(error_details('done', 'partial page range'), 'partial page range')
+
+    def test_queue_summary_shows_the_raw_line_of_unclassified_errors(self):
+        from queue_errors import error_summary
+        trace = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: 轉成 WebP 後頁面名稱重複'
+        self.assertEqual(error_summary('failed', trace), '轉成 WebP 後頁面名稱重複')
+        secret = error_summary('failed', 'boom ' + 'sk-or-v1-' + 'a' * 40)
+        self.assertIn('boom', secret)
+        self.assertNotIn('a' * 40, secret)
+        self.assertEqual(error_summary('failed', 'at capacity'), REASONS['LLM_CAPACITY'])

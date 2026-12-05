@@ -52,7 +52,7 @@ class SeriesCleanupTests(unittest.TestCase):
         self.assertTrue((self.chapters[0] / 'result/1.png').exists())
         archive = self.export(self.chapters[0])
         self.assertEqual(clear_work_folders(self.chapters[0], self.output, include_result=True), (2, 2, []))
-        self.assertEqual(list((self.chapters[0] / 'result').iterdir()), [])
+        self.assertFalse((self.chapters[0] / 'result').exists())
         self.assertEqual((self.chapters[0] / '1.png').read_bytes(), b'source')
         self.assertTrue(archive.is_file())
 
@@ -83,6 +83,59 @@ class SeriesCleanupTests(unittest.TestCase):
             remove_completed_series(self.series, self.output, self.mangas)
         self.assertEqual(self.recycled, [])
 
+    def test_translation_result_points_at_komga_folder_after_cloud_copy_replaces_the_cbz(self):
+        from queue_worker import complete_job
+        settings = dict(bt_export=True, gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+        for keep_other in (True, False):
+            with self.subTest(keep_other=keep_other):
+                chapter = self.chapters[0]
+                (chapter / 'result').mkdir(exist_ok=True)
+                (chapter / 'result/1.png').write_bytes(b'translated')
+                series = self.output / 'Series'
+                if keep_other:
+                    series.mkdir(parents=True, exist_ok=True)
+                    (series / 'Other.cbz').write_bytes(b'PK')
+                    self.addCleanup((series / 'Other.cbz').unlink, missing_ok=True)
+                events = []
+                with mock.patch('gcs_client.upload_verified'):
+                    complete_job(Job(chapter, 'translate'), 0, chapter, (True, '', None, chapter / 'result'), settings,
+                                 str(self.output), True, threading.Event(), events.append, 'job', None)
+                (series / 'Other.cbz').unlink(missing_ok=True)
+                self.assertFalse((series / 'Chapter 1.cbz').exists())
+                # Compare resolved paths: CI's temp folder is an 8.3 short name (RUNNER~1).
+                self.assertEqual([(e[0], Path(e[1]).resolve()) for e in events if e[0] == 'result'],
+                                 [('result', series.resolve())] if keep_other else [])
+
+    def test_queue_uploads_before_cleaning_and_keeps_everything_on_failure(self):
+        chapter = self.chapters[0]
+        (chapter / 'result').mkdir()
+        (chapter / 'result/1.png').write_bytes(b'translated')
+        settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True,
+                        gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+        archive = self.output / 'Series' / 'Chapter 1.cbz'
+        uploads = []
+
+        def upload(config, path, name, stop):
+            self.assertTrue((chapter / 'result/1.png').exists())  # nothing cleaned before the upload
+            uploads.append((name, path.read_bytes()[:2]))
+            if len(uploads) == 1:
+                raise OSError('network down')
+
+        events = []
+        with mock.patch('gcs_client.upload_verified', side_effect=upload):
+            run_jobs([Job(chapter, 'export')], settings, str(self.output), True, threading.Event(), events.append)
+            status = [e for e in events if e[0] == 'status'][-1]
+            self.assertEqual(status[2], 'done_warning')
+            self.assertIn('network down', status[3])
+            self.assertTrue(archive.is_file() and (chapter / 'result/1.png').exists() and (chapter / 'mask/1.png').exists())
+            events.clear()
+            run_jobs([Job(chapter, 'export')], settings, str(self.output), True, threading.Event(), events.append)
+        self.assertIn(('status', 0, 'done', ''), events)
+        self.assertEqual(uploads[-1], ('lib/Series/Chapter 1.cbz', b'PK'))
+        self.assertFalse(archive.exists() or (chapter / 'result/1.png').exists() or (chapter / 'mask/1.png').exists())
+        self.assertEqual((chapter / '1.png').read_bytes(), b'source')
+        self.assertTrue((self.output / '.comic-sorting-state.json').is_file())
+
     def test_queue_clears_result_and_recycles_finished_series(self):
         self.export(self.chapters[0])
         (self.chapters[1] / 'result').mkdir()
@@ -92,7 +145,7 @@ class SeriesCleanupTests(unittest.TestCase):
         events = []
         run_jobs([Job(self.chapters[0], 'export')], settings, str(self.output), True, threading.Event(), events.append)
         self.assertIn(('status', 0, 'done', ''), events)
-        self.assertEqual(list((self.chapters[0] / 'result').iterdir()), [])
+        self.assertFalse((self.chapters[0] / 'result').exists())
         self.assertEqual(self.recycled, [])  # Chapter 2 is not exported yet.
         events.clear()
         run_jobs([Job(self.chapters[1], 'export')], settings, str(self.output), True, threading.Event(), events.append)

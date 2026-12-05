@@ -1,7 +1,6 @@
 import os
 import tempfile
 import threading
-import time
 import tkinter as tk
 import unittest
 import zipfile
@@ -11,7 +10,7 @@ from unittest import mock
 import comic_core
 from queue_worker import Job, run_jobs
 from test_comic_sorting import comic
-from ui_language import LANGUAGES, set_language, tr
+from tk_support import SharedTkTestCase, wait_until
 
 
 class FileImprovementsTests(unittest.TestCase):
@@ -51,10 +50,9 @@ class FileImprovementsTests(unittest.TestCase):
         comic_core.save_json(config, {})
         settings = dict(bt_path="unused", bt_config=str(config), bt_export=True, bt_cleanup=True)
         self.assertEqual(comic_core.translation_status(chapter)[0], "部分翻譯")
-        jobs = (Job(chapter, "export"), Job(chapter, "translate"),
-                Job(chapter, "translate", start_page=1, end_page=1))
+        jobs = (Job(chapter, "export"), Job(chapter, "translate"))
         for job in jobs:
-            with self.subTest(action=job.action, start=job.start_page), \
+            with self.subTest(action=job.action), \
                     mock.patch("queue_worker.translator_command", return_value=([], self.root, {})), \
                     mock.patch("queue_worker.run_translation", return_value=None):
                 events = []
@@ -107,17 +105,7 @@ class FileImprovementsTests(unittest.TestCase):
                 self.assertEqual(comic_core.export_chapter(chapter.parent, chapter, self.root / "Komga", state)[0], "skipped")
             self.assertEqual(validate.call_count, 1)
 
-    def test_overlapping_aggregate_preserves_merged_pages(self):
-        merged = self.chapter("Series/Chapter 1-3", ("1", "2", "3"))
-        last = self.chapter("Series/Chapter 3", ("1",))
-        chapters = [(str(p), p.name, comic.chapter_number(p.name)) for p in (merged, last)]
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        with self.assertRaisesRegex(ValueError, "重疊"):
-            app.aggregate_folders(chapters, 0, 1)
-        self.assertEqual(len(comic_core.image_files(merged)), 3)
-        self.assertEqual((merged / "result/3.png").read_bytes(), b"translated 3")
-
-    def test_folder_kinds_and_merge_validation_share_numeric_ranges(self):
+    def test_folder_kinds_use_numeric_ranges(self):
         for name in ('Chapter 49.2', 'Chapter 1 - Bonus', 'Chapter 1 (2026-09-15)'):
             self.assertEqual(comic_core.folder_kind(name), 'chapter')
             self.assertIsNone(comic_core.chapter_range(name))
@@ -126,30 +114,6 @@ class FileImprovementsTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(comic_core.folder_kind(name), 'merged')
                 self.assertEqual(comic_core.chapter_range(name), (comic.Decimal(start), comic.Decimal(end)))
-                merged = self.chapter(f'Series/{name}')
-                last = self.chapter(f'Series/Chapter {end}')
-                selected = [(str(p), p.name, comic.chapter_number(p.name)) for p in (merged, last)]
-                with self.assertRaisesRegex(ValueError, '重疊'):
-                    comic_core.aggregate_output(selected)
-        invalid = self.chapter('Series/Chapter 5-2')
-        with self.assertRaisesRegex(ValueError, '順序'):
-            comic_core.aggregate_output([(str(invalid), invalid.name, comic.Decimal(5))])
-
-    def test_aggregate_continues_full_ranges_without_dropping_sources(self):
-        first = self.chapter("Series/Chapter 1-3", ("1", "2", "3"))
-        second = self.chapter("Series/Chapter 4-6", ("4", "5", "6"))
-        chapters = [(str(p), p.name, comic.chapter_number(p.name)) for p in (first, second)]
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        output = app.aggregate_folders(chapters, 0, 1)
-        self.assertEqual(output.name, "Chapter 1-6")
-        self.assertEqual([p.read_bytes() for p in comic_core.image_files(output)],
-                         [f"source {i}".encode() for i in range(1, 7)])
-
-    def test_selecting_only_existing_merge_preserves_translations(self):
-        chapter = self.chapter("Series/Chapter 1-3")
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        self.assertEqual(app.aggregate_folders([(str(chapter), chapter.name, comic.Decimal(1))], 0, 0), chapter)
-        self.assertEqual((chapter / "result/2.png").read_bytes(), b"translated 2")
 
     def test_partial_results_are_not_ready_in_scan(self):
         chapter = self.chapter("Series/Chapter 1")
@@ -158,16 +122,15 @@ class FileImprovementsTests(unittest.TestCase):
         self.assertNotIn(chapter, data[4])
         self.assertIn("部分翻譯", data[5][chapter])
 
-    def test_export_worker_collision_preserves_second_sources_and_work(self):
+    def test_export_collision_preserves_second_sources_and_work(self):
         first = self.chapter("A/Series/Chapter 1")
         second = self.chapter("B/Series/Chapter 1")
         (second / "mask").mkdir()
         (second / "mask/keep.png").write_bytes(b"keep")
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        app.events = comic.queue.Queue()
-        app.export_worker([first, second], str(self.root / "Komga"), True)
-        event = list(app.events.queue)[-1]
-        self.assertEqual((event[1]["created"], event[1]["failed"]), (1, 1))
+        state = {}
+        self.assertEqual(comic_core.export_chapter(first.parent, first, self.root / "Komga", state)[0], "created")
+        with self.assertRaises(ValueError):
+            comic_core.export_chapter(second.parent, second, self.root / "Komga", state)
         self.assertTrue((second / "mask/keep.png").exists())
 
     def test_shared_export_rejects_containing_paths(self):
@@ -176,19 +139,7 @@ class FileImprovementsTests(unittest.TestCase):
             with self.subTest(target=target), self.assertRaisesRegex(ValueError, "互相包含"):
                 comic_core.export_chapter(chapter.parent, chapter, target, {})
 
-    def test_aggregate_empty_source_fails_before_cleanup(self):
-        first = self.chapter("Series/Chapter 1", ())
-        (first / "notes.txt").write_text("keep")
-        second = self.chapter("Series/Chapter 2")
-        chapters = [(str(p), p.name, comic.chapter_number(p.name)) for p in (first, second)]
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        app.aggregate_events = comic.queue.Queue()
-        app.aggregate_worker(chapters, 0, 1, True)
-        self.assertEqual(app.aggregate_events.get_nowait()[0], "error")
-        self.assertTrue((first / "notes.txt").exists())
-        self.assertFalse((first.parent / "Chapter 1-2").exists())
-
-    def test_scan_excludes_work_and_aggregate_intermediate_folders(self):
+    def test_scan_excludes_work_and_hidden_intermediate_folders(self):
         real = self.chapter("Series/Chapter 1")
         for name in ("Chapter 1/mask/Chapter 9", ".Chapter 1-2.tmp", ".Chapter 1-2.backup"):
             self.chapter(f"Series/{name}")
@@ -224,7 +175,7 @@ class FileImprovementsTests(unittest.TestCase):
             link.rmdir()
 
 
-class UIImprovementsTests(unittest.TestCase):
+class UIImprovementsTests(SharedTkTestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -233,22 +184,10 @@ class UIImprovementsTests(unittest.TestCase):
         self.patch = mock.patch.object(comic, "settings_path", return_value=self.settings_file)
         self.patch.start()
         self.addCleanup(self.patch.stop)
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.root.withdraw()
-        self.addCleanup(self.close_ui)
+        self.addCleanup(lambda: self.close_window(self.root))
         self.app = comic.FileAggregatorApp(self.root)
-
-    def close_ui(self):
-        for handle in self.root.tk.call("after", "info"):
-            self.root.tk.call("after", "cancel", handle)
-        self.root.update_idletasks()
-        self.root.destroy()
-
-    def pump(self, seconds=.3):
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            self.root.update()
-            time.sleep(.01)
 
     def test_empty_paths_never_scan_or_cleanup_working_directory(self):
         for path in ("", "   "):
@@ -331,25 +270,22 @@ class UIImprovementsTests(unittest.TestCase):
             for query in ("C", "Ch", "Cha", "Chap", "Chapt", "Chapter"):
                 self.app.search_text.set(query)
             self.assertEqual(render.call_count, 0)
-            self.pump()
+            wait_until(self.root, lambda: self.app.search_after is None, 2, 'search debounce')
             self.assertEqual(render.call_count, 1)
         parent = self.app.folder_tree.get_children()[0]
         self.app.folder_tree.selection_set(parent)
-        self.pump(.02)
-        self.assertIn("1", self.app.selection_text.get())
+        wait_until(self.root, lambda: "1" in self.app.selection_text.get(), 2, 'selection count')
         self.app.search_text.set("no match")
-        self.pump()
+        wait_until(self.root, lambda: self.app.search_after is None, 2, 'search debounce')
         self.assertIn("0", self.app.selection_text.get())
 
     def test_export_options_survive_restart_and_installation_starts_empty(self):
         self.assertEqual(self.app.translation_queue.installation.get(), "")
-        self.app.skip_unchanged.set(False)
-        self.app.open_after_export.set(True)
+        self.app.export_webp.set(True)
         self.app.save_settings()
         another = tk.Toplevel(self.root)
         app = comic.FileAggregatorApp(another)
-        self.assertFalse(app.skip_unchanged.get())
-        self.assertTrue(app.open_after_export.get())
+        self.assertTrue(app.export_webp.get())
 
     def test_valid_typed_path_is_saved_before_scan(self):
         self.app.base_path.set(str(self.folder))
@@ -363,7 +299,7 @@ class UIImprovementsTests(unittest.TestCase):
         q.add_paths([self.folder / "missing"], "export")
         with mock.patch.object(comic.messagebox, "showerror"):
             self.assertFalse(q.validate())
-            self.assertEqual(self.app.work_tabs.select(), str(self.app.export_tab))
+            self.assertEqual(self.app.work_tabs.select(), str(self.app.settings_tab))
             self.app.komga_path.set(str(self.folder / "Komga"))
             self.assertTrue(q.validate())  # Missing folders fail per job inside the worker.
             q.jobs[0].action = "translate"
@@ -396,91 +332,45 @@ class UIImprovementsTests(unittest.TestCase):
         self.app.on_tree_select()
         self.assertIn("1", self.app.selection_text.get())
 
-    def test_explicit_multi_selection_excludes_unselected_retained_chapter(self):
-        for name in ("Chapter 1-45", "Chapter 45", "Chapter 46"):
-            chapter = self.folder / "Series" / name
-            chapter.mkdir(parents=True)
-            (chapter / "1.png").touch()
-        self.app.apply_scan_data(self.folder, self.app.scan_folder_data(self.folder))
-        parent = self.app.folder_tree.get_children()[0]
-        children = self.app.folder_tree.get_children(parent)
-        self.app.folder_tree.selection_set(children[0], children[2])
-        self.app.on_tree_select()
-        self.assertEqual(str(self.app.start_entry.cget("state")), "disabled")
-        self.assertEqual(str(self.app.end_entry.cget("state")), "disabled")
-        with mock.patch.object(comic.messagebox, "askyesno", return_value=True), \
-                mock.patch.object(comic.messagebox, "showwarning") as warning, \
-                mock.patch.object(comic.threading, "Thread") as thread:
-            self.app.confirm_aggregate()
-        warning.assert_not_called()
-        chapters, start, end, cleanup, keep_last = thread.call_args.kwargs["args"]
-        self.assertTrue(keep_last)
-        self.assertEqual([item[1] for item in chapters], ["Chapter 46"])
-        self.assertEqual((start, end), (0, 0))
-        self.app.aggregate_worker(chapters, start, end, True)
-        self.assertTrue((self.folder / "Series/Chapter 45/1.png").exists())
-        self.assertTrue((self.folder / "Series/Chapter 1-45/1.png").exists())
-        self.assertEqual(len(comic_core.image_files(self.folder / "Series/Chapter 46-46")), 1)
-
-    def test_minimum_window_keeps_actions_visible_in_all_languages(self):
-        from queue_worker import parse_bt_usage
-        from test_bt_usage import usage_line
+    def test_minimum_window_keeps_actions_visible(self):
         self.root.withdraw()
-        try:
-            for language in LANGUAGES:
-                with self.subTest(language=language), mock.patch.object(comic, "load_json", return_value={"ui_language": language}):
-                    window = tk.Toplevel(self.root)
-                    window.geometry("820x640")
-                    app = comic.FileAggregatorApp(window)
-                    app.translation_queue.toggle_progress()
-                    app.translation_queue.toggle_usage()
-                    for scope in ('OCR ', 'translation ', ''):
-                        record = parse_bt_usage(usage_line(scope))
-                        app.translation_queue.usage_records[0, record['scope']] = record
-                    app.translation_queue.show_usage()
-                    self.pump(.1)
-                    for name in app.translation_queue.bt_bars:
-                        app.translation_queue.time_labels[name].set(tr('累計耗時：{0}').format('25:01:01'))
-                        app.translation_queue.bt_progress[name] = (60, 582, 960, "4:00:04", True)
-                        app.translation_queue.bt_elapsed[name] = 90061
-                        app.translation_queue.show_bt_progress(name)
-                    app.translation_queue.events.put(("stage", "匯出", 50))
-                    app.translation_queue.poll()
-                    for tab, controls in (
-                            (app.queue_tab, (app.translation_queue.workflow_choice,
-                                             app.translation_queue.start_button, app.translation_queue.pause_button,
-                                             app.translation_queue.stop_button,
-                                             app.translation_queue.total,
-                                             app.translation_queue.view_button,
-                                             app.add_range_button, app.add_selected_button)),
-                            (app.export_tab, (app.export_selected_button, app.export_all_button, app.cleanup_button)),
-                            (app.settings_tab, (app.translation_queue.controls[0],))):
-                        app.work_tabs.select(tab)
-                        self.pump(.04)
-                        for widget in controls:
-                            self.assertTrue(widget.winfo_ismapped(), str(widget))
-                            self.assertGreater(widget.winfo_width(), 1)
-                            self.assertLessEqual(widget.winfo_rootx() - window.winfo_rootx() + widget.winfo_reqwidth(), 820, str(widget))
-                            self.assertLessEqual(widget.winfo_rooty() - window.winfo_rooty() + widget.winfo_reqheight(), 640, str(widget))
-                    app.open_aggregate()
-                    self.pump(.04)
-                    for widget in (app.aggregate_button, app.aggregate_translate_button,
-                                   app.remove_sources_checkbox, app.keep_last_source_checkbox):
-                        self.assertTrue(widget.winfo_ismapped(), str(widget))
-                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_reqwidth(),
-                                             app.aggregate_window.winfo_rootx() + app.aggregate_window.winfo_width(), str(widget))
-                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_reqheight(),
-                                             app.aggregate_window.winfo_rooty() + app.aggregate_window.winfo_height(), str(widget))
-                    for content in (app.translation_queue.bt_bars['OCR'].master,
-                                    app.translation_queue.usage_table.master):
-                        popup = content.winfo_toplevel()
-                        for widget in content.winfo_children():
-                            self.assertTrue(widget.winfo_ismapped(), str(widget))
-                            self.assertLessEqual(widget.winfo_rootx() + widget.winfo_reqwidth(),
-                                                 popup.winfo_rootx() + popup.winfo_width(), str(widget))
-                    window.destroy()
-        finally:
-            set_language("zh-TW")
+        with mock.patch.object(comic, "load_json", return_value={}):
+            window = tk.Toplevel(self.root)
+            window.geometry("820x640")
+            app = comic.FileAggregatorApp(window)
+            app.translation_queue.toggle_progress()
+            self.root.update()
+            for name in app.translation_queue.bt_bars:
+                app.translation_queue.time_labels[name].set('累計耗時：{0}'.format('25:01:01'))
+                app.translation_queue.bt_progress[name] = (60, 582, 960, "4:00:04", True)
+                app.translation_queue.bt_elapsed[name] = 90061
+                app.translation_queue.show_bt_progress(name)
+            app.translation_queue.events.put(("stage", "匯出", 50))
+            app.translation_queue.poll()
+            for tab, controls in (
+                    (app.queue_tab, (app.translation_queue.start_button, app.translation_queue.pause_button,
+                                     app.translation_queue.stop_button,
+                                     app.translation_queue.total,
+                                     app.translation_queue.view_button,
+                                     app.enqueue_button, *app.translation_queue.step_buttons.values())),
+                    (app.settings_tab, (app.translation_queue.controls[0], app.komga_entry))):
+                app.work_tabs.select(tab)
+                wait_until(self.root, lambda: all(widget.winfo_ismapped() for widget in controls), 2, 'tab controls')
+                for widget in controls:
+                    self.assertTrue(widget.winfo_ismapped(), str(widget))
+                    self.assertGreater(widget.winfo_width(), 1)
+                    self.assertLessEqual(widget.winfo_rootx() - window.winfo_rootx() + widget.winfo_reqwidth(), 820, str(widget))
+                    self.assertLessEqual(widget.winfo_rooty() - window.winfo_rooty() + widget.winfo_reqheight(), 640, str(widget))
+            app.work_tabs.select(app.queue_tab)
+            self.root.update()
+            for content in (app.translation_queue.bt_bars['OCR'].master,):
+                popup = content.winfo_toplevel()
+                self.assertIs(popup, window)  # shown inline in the queue tab, not in its own window
+                for widget in content.winfo_children():
+                    self.assertTrue(widget.winfo_ismapped(), str(widget))
+                    self.assertLessEqual(widget.winfo_rootx() + widget.winfo_reqwidth(),
+                                         popup.winfo_rootx() + popup.winfo_width(), str(widget))
+            window.destroy()
 
 
 if __name__ == "__main__":

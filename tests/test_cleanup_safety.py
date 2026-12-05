@@ -55,11 +55,32 @@ class CleanupSafetyTests(unittest.TestCase):
         original_archive = archive.read_bytes()
         self.assertEqual(clear_work_folders(self.chapter, self.output), (2, 2, []))
         for artifact in self.artifacts:
-            self.assertTrue(artifact.parent.is_dir())
-            self.assertFalse(artifact.exists())
+            self.assertFalse(artifact.parent.exists())  # emptied work folders are removed too
         self.assertEqual(archive.read_bytes(), original_archive)
         self.assertEqual((self.chapter / 'result/1.png').read_bytes(), b'translated')
         self.assertEqual((self.chapter / '1.png').read_bytes(), b'source')
+
+    def test_full_cleanup_returns_chapter_to_its_source_images(self):
+        project = [self.chapter / name for name in ('.comic-sorting-prepared.json', '.comic-sorting-translated.json',
+                                                     'imgtrans_Chapter 1.json', 'imgtrans_0e5c.json')]
+        for file in project:
+            file.write_text('{}')
+        self.exported()
+        self.assertEqual(clear_work_folders(self.chapter, self.output)[2], [])
+        self.assertEqual([file.exists() for file in project], [False, True, True, True])  # result kept: keep its project
+        self.assertEqual(clear_work_folders(self.chapter, self.output, include_result=True), (1, 1, []))
+        self.assertEqual(sorted(path.name for path in self.chapter.iterdir()), ['1.png'])
+
+    def test_empty_folders_of_an_unexported_chapter_go_without_touching_its_project(self):
+        for artifact in self.artifacts:
+            artifact.unlink()
+        (self.chapter / 'result').mkdir()
+        project = [self.chapter / '.comic-sorting-translated.json', self.chapter / 'imgtrans_Chapter 1.json']
+        for file in [*project, self.chapter / '.comic-sorting-prepared.json']:
+            file.write_text('{}')
+        self.assertEqual(clear_work_folders(self.chapter, self.output, include_result=True), (3, 0, []))
+        self.assertEqual(sorted(path.name for path in self.chapter.iterdir()),
+                         sorted(['1.png', *(file.name for file in project)]))
 
     def test_changed_results_or_missing_archive_keep_work_files(self):
         archive, _ = self.exported()

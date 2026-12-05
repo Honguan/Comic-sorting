@@ -1,7 +1,6 @@
 """Chapter range and manga priority selection for a pending batch."""
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
-from ui_language import tr
 from ui_theme import px
 
 
@@ -9,14 +8,14 @@ class QueueStartDialog(simpledialog.Dialog):
     def __init__(self, parent, paths, *, reorder=False):
         self.paths = list(paths)
         self.reorder = reorder
-        super().__init__(parent, tr("漫畫優先順序" if reorder else "翻譯章節範圍"))
+        super().__init__(parent, ("漫畫優先順序" if reorder else "翻譯章節範圍"))
 
     def body(self, master):
-        ttk.Label(master, text=tr("拖曳調整漫畫順序；取消不會開始。" if self.reorder else
+        ttk.Label(master, text=("拖曳調整漫畫順序；取消不會開始。" if self.reorder else
                                  "選擇單一章節起訖；整合章節仍照原佇列執行。"), wraplength=px(600)).pack(anchor="w", pady=px(6))
         self.list = ttk.Treeview(master, columns=("path",), show="tree headings", height=12, selectmode="browse")
-        self.list.heading("#0", text=tr("漫畫／章節"))
-        self.list.heading("path", text=tr("完整路徑"))
+        self.list.heading("#0", text="漫畫／章節")
+        self.list.heading("path", text="完整路徑")
         self.list.column("#0", width=px(320))
         self.list.column("path", width=px(320))
         scroll = ttk.Scrollbar(master, command=self.list.yview)
@@ -33,12 +32,12 @@ class QueueStartDialog(simpledialog.Dialog):
             self.list.bind("<B1-Motion>", self.drag)
             self.list.bind("<ButtonRelease-1>", lambda _event: setattr(self, "dragged", None))
             for label, offset in (("上移", -1), ("下移", 1)):
-                ttk.Button(controls, text=tr(label), command=lambda step=offset: self.move(step)).pack(side="left")
+                ttk.Button(controls, text=label, command=lambda step=offset: self.move(step)).pack(side="left")
         else:
             self.first = tk.StringVar(self, "1")
             self.last = tk.StringVar(self, str(len(self.paths)))
             for label, variable in (("起始編號：", self.first), ("結束編號：", self.last)):
-                ttk.Label(controls, text=tr(label)).pack(side="left")
+                ttk.Label(controls, text=label).pack(side="left")
                 ttk.Spinbox(controls, from_=1, to=len(self.paths), textvariable=variable, width=8).pack(side="left")
         self.resizable(True, True)
         return self.list
@@ -46,8 +45,8 @@ class QueueStartDialog(simpledialog.Dialog):
     def buttonbox(self):
         box = ttk.Frame(self, padding=px(8))
         box.pack(fill="x")
-        ttk.Button(box, text=tr("確認開始"), command=self.ok).pack(side="right")
-        ttk.Button(box, text=tr("取消"), command=self.cancel).pack(side="right", padx=px(6))
+        ttk.Button(box, text="確認開始", command=self.ok).pack(side="right")
+        ttk.Button(box, text="取消", command=self.cancel).pack(side="right", padx=px(6))
         self.bind("<Escape>", self.cancel)
 
     def begin_drag(self, event):
@@ -77,7 +76,7 @@ class QueueStartDialog(simpledialog.Dialog):
                 if not 1 <= first <= last <= len(self.paths):
                     raise ValueError
             except ValueError:
-                messagebox.showerror(tr("翻譯章節範圍"), tr("請輸入有效的章節起訖編號。"), parent=self)
+                messagebox.showerror("翻譯章節範圍", "請輸入有效的章節起訖編號。", parent=self)
                 return False
         return True
 
