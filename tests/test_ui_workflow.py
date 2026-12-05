@@ -197,6 +197,12 @@ class WorkflowTests(unittest.TestCase):
             called.assert_not_called()
             button.destroy()
 
+    def test_bundled_iansui_font_registers_and_is_used(self):
+        self.assertTrue(ui_theme.FONT_PATH.is_file())
+        self.assertGreater(ui_theme.load_bundled_font(), 0)
+        family = tk.font.nametofont('TkDefaultFont', root=self.root).cget('family')
+        self.assertIn(family, ('芫荽', 'Iansui'))
+
     def test_retry_failures_selects_only_failed_and_warning_without_starting(self):
         q = self.app.translation_queue
         statuses = ('done', 'failed', 'done_warning', 'pending', 'cancelled', 'blocked')

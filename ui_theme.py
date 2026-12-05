@@ -1,5 +1,10 @@
-"""Windows 11 Fluent-style light theme drawn with ttk's "clam" engine and 10 pt Microsoft JhengHei UI."""
+"""Windows 11 Fluent-style light theme drawn with ttk's "clam" engine and the bundled 10 pt Iansui font."""
+import ctypes
+import sys
+from pathlib import Path
 from tkinter import font, ttk
+
+FONT_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "fonts" / "Iansui-Regular.ttf"
 
 # Layout sizes are written for 96 DPI; apply_theme measures the real ratio once per process.
 SCALE = 1.0
@@ -11,12 +16,19 @@ def px(*values):
     return scaled[0] if len(scaled) == 1 else scaled
 
 
+def load_bundled_font():
+    """Register the bundled Iansui font for this process only; returns the number of fonts added."""
+    FR_PRIVATE = 0x10
+    return ctypes.windll.gdi32.AddFontResourceExW(str(FONT_PATH), FR_PRIVATE, 0) if FONT_PATH.is_file() else 0
+
+
 def apply_theme(root):
     global SCALE
     SCALE = root.winfo_fpixels("1i") / 96
-    # Prefer the installed Iansui (芫荽) font; JhengHei UI is the fallback since Segoe UI has no CJK glyphs.
+    load_bundled_font()
+    # Tk lists Iansui by its localized name on Chinese Windows; JhengHei UI is the fallback since Segoe UI has no CJK glyphs.
     installed = font.families(root)
-    family = next((name for name in ("芫荽", "Microsoft JhengHei UI") if name in installed), None)
+    family = next((name for name in ("芫荽", "Iansui", "Microsoft JhengHei UI") if name in installed), None)
     for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont'):
         named = font.nametofont(name, root=root)
         named.configure(size=10, **({"family": family} if family else {}))
