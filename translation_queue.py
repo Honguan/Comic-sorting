@@ -651,7 +651,7 @@ class TranslationQueue:
         enabled = {
             "移除選取": bool(selected),
             "重試": bool(self.retry_targets()),
-            "重新翻譯": any(job.action == "translate" for job in self.retry_targets()),
+            "重新翻譯": bool(self.retranslate_targets()),
             "強制重新匯出": bool(self.force_export_targets()),
             "清除已完成": any(j.status in ("done", "done_warning") for j in self.jobs),
         }
@@ -973,12 +973,34 @@ class TranslationQueue:
                     (job.status in ("failed", "done_warning", "cancelled", "blocked")
                      or (job.status == "done" and selection == (str(id(job)),))))]
 
+    def retranslate_targets(self):
+        """Selected jobs in any idle state (export jobs included), else failed translations."""
+        if not self.tree.selection():
+            return [job for job in self.retry_targets() if job.action == "translate"]
+        selected = self.selected_job_ids()
+        return [job for job in self.jobs if str(id(job)) in selected and job.status != "running"]
+
     def retranslate(self):
-        """Retry, but translate again even when the chapter was already translated cleanly."""
-        for job in self.retry_targets():
-            if job.action == "translate":
-                invalidate_translated(job.path)
-        self.retry()
+        """Translate again, turning export jobs into translations, even when the chapter was translated cleanly."""
+        if self.running or self.app.manga_busy:
+            return
+        targets = self.retranslate_targets()
+        if not targets:
+            return
+        for job in targets:
+            invalidate_translated(job.path)
+            job.action = "translate"
+        # A path that now has two translate jobs keeps only the first one.
+        seen, kept = set(), []
+        for job in self.jobs:
+            key = (job.path, job.action)
+            if key not in seen:
+                seen.add(key)
+                kept.append(job)
+        self.jobs[:] = kept
+        self.render()
+        paths = {job.path for job in targets}
+        self.retry([job for job in kept if job.path in paths and job.action == "translate"])
 
     def force_export_targets(self):
         return [job for job in self.retry_targets() if job.should_export(self.export.get())]
@@ -1003,10 +1025,10 @@ class TranslationQueue:
             return
         self.retry()
 
-    def retry(self):
+    def retry(self, targets=None):
         if self.running or self.app.manga_busy:
             return
-        targets = self.retry_targets()
+        targets = self.retry_targets() if targets is None else targets
         if not targets:
             return
         items = [str(id(job)) for job in targets]

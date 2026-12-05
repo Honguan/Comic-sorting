@@ -312,6 +312,32 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(q.jobs[1].status, 'failed')
         q.running = False
 
+    def test_retranslate_turns_selected_export_jobs_into_fresh_translations(self):
+        from queue_markers import TRANSLATED
+        q = self.app.translation_queue
+        chapters = [self.chapter(f'Chapter {i}') for i in (1, 2, 3)]
+        for chapter in chapters:
+            (chapter / TRANSLATED).write_text('{}')
+        q.jobs = [Job(chapters[0], 'export'), Job(chapters[1], 'export', status='done'),
+                  Job(chapters[1], 'translate', status='done'), Job(chapters[2], 'export')]
+        q.render()
+        q.tree.selection_set(str(id(q.jobs[0])), str(id(q.jobs[1])))
+        q.update_controls()
+        self.assertEqual(q.action_states['重新翻譯'], 'normal')
+        with mock.patch.object(q, 'start') as start:
+            q.run_action('重新翻譯')
+            start.assert_not_called()
+        # Chapter 2's export job merges into its existing translate job, which runs again.
+        self.assertEqual([(job.path, job.action, job.status) for job in q.jobs],
+                         [(chapters[0], 'translate', 'pending'), (chapters[1], 'translate', 'pending'),
+                          (chapters[2], 'export', 'pending')])
+        self.assertEqual([(chapter / TRANSLATED).exists() for chapter in chapters], [False, False, True])
+        q.running = True
+        q.tree.selection_set(str(id(q.jobs[2])))
+        q.retranslate()
+        self.assertEqual(q.jobs[2].action, 'export')  # never while running
+        q.running = False
+
     def test_requeue_respects_selection_and_only_explicit_single_done(self):
         q = self.app.translation_queue
         q.jobs = [Job(self.folder / series / str(i), 'cleanup', status=status)
