@@ -197,10 +197,8 @@ class ComicSortingTests(unittest.TestCase):
             folders, removed, errors = comic.clear_work_folders(root, output)
 
             self.assertEqual((folders, removed, errors), (2, 3, []))
-            self.assertTrue(mask.is_dir())
-            self.assertTrue(inpainted.is_dir())
-            self.assertEqual(list(mask.iterdir()), [])
-            self.assertEqual(list(inpainted.iterdir()), [])
+            self.assertFalse(mask.exists())
+            self.assertFalse(inpainted.exists())
             self.assertTrue((result / "1.png").is_file())
 
     def test_failed_export_preserves_work_folders(self):

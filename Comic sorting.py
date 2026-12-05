@@ -653,11 +653,14 @@ class FileAggregatorApp:
         if self.scan_data:
             self.apply_scan_data(*self.scan_data)
 
-    def selected_chapters(self):
+    def selected_chapters(self, series=True):
+        """Selected chapters; series=False leaves out chapters selected only through their series."""
         paths = []
         for item in self.folder_tree.selection():
             kind, path = self.tree_items[item]
             if kind == "series":
+                if not series:
+                    continue
                 paths.extend(self.tree_items[child][1] for child in self.folder_tree.get_children(item))
             else:
                 paths.append(path)
@@ -670,7 +673,7 @@ class FileAggregatorApp:
         if item and item[0] in FOLDER_KINDS:
             if not self.source_is_current():
                 return "break"
-            self.translation_queue.add_paths([item[1]])
+            self.translation_queue.add_paths([item[1]], picked=[item[1]])
             return "break"
 
     def begin_chapter_drag(self, event):

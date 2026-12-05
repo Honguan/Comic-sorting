@@ -19,6 +19,8 @@ from pathlib import Path
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 WEBP_QUALITY = 90  # Visually lossless for translated pages at a fraction of PNG size.
 WORK_FOLDER_NAMES = {"mask", "inpainted"}
+PREPARED_MARKER = ".comic-sorting-prepared.json"
+TRANSLATED_MARKER = ".comic-sorting-translated.json"
 FOLDER_KINDS = {"chapter": "單一章節", "merged": "整合資料夾"}
 
 
@@ -278,13 +280,16 @@ def clear_work_folders(root, komga_root=None, include_result=False):
     except (OSError, ValueError) as error:
         return len(targets), 0, [str(error)]
     checked = {}
+    cleaned, failed = set(), set()
     for folder in targets:
+        chapter = folder.parent
         try:
             _check_cleanup_path(folder, root_resolved)
             children = list(folder.iterdir())
             if not children:
+                folder.rmdir()
+                cleaned.add(chapter)
                 continue
-            chapter = folder.parent
             if chapter not in checked:
                 try:
                     checked[chapter] = validate_cleanup_export(chapter, komga_root, state)
@@ -292,10 +297,13 @@ def clear_work_folders(root, komga_root=None, include_result=False):
                     checked[chapter] = None
                     errors.append(f"{chapter}: {error}")
             if checked[chapter] is None:
+                failed.add(chapter)
                 continue
         except (OSError, ValueError) as error:
             errors.append(f"{folder}: {error}")
+            failed.add(chapter)
             continue
+        before = len(errors)
         for child in children:
             try:
                 _check_cleanup_path(child, root_resolved)
@@ -313,6 +321,34 @@ def clear_work_folders(root, komga_root=None, include_result=False):
                 removed += 1
             except (OSError, ValueError) as error:
                 errors.append(f"{child}: {error}")
+        try:
+            if len(errors) == before:
+                folder.rmdir()
+                cleaned.add(chapter)
+            else:
+                failed.add(chapter)
+        except OSError as error:
+            errors.append(f"{folder}: {error}")
+            failed.add(chapter)
+    for chapter in cleaned - failed:
+        # Leave the chapter as it was before translation: the markers describe files that are gone now.
+        files = [chapter / PREPARED_MARKER]
+        if include_result:
+            if chapter not in checked:
+                try:
+                    checked[chapter] = validate_cleanup_export(chapter, komga_root, state)
+                except (OSError, ValueError, zipfile.BadZipFile):
+                    checked[chapter] = None  # Only empty folders were removed; keep the project files.
+            if checked[chapter] is not None:
+                files += [chapter / TRANSLATED_MARKER, *chapter.glob("imgtrans_*.json")]
+        for file in files:
+            try:
+                if not file.exists():
+                    continue
+                _check_cleanup_path(file, root_resolved)
+                file.unlink(missing_ok=True)
+            except (OSError, ValueError) as error:
+                errors.append(f"{file}: {error}")
     return len(targets), removed, errors
 
 

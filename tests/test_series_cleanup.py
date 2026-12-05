@@ -52,7 +52,7 @@ class SeriesCleanupTests(unittest.TestCase):
         self.assertTrue((self.chapters[0] / 'result/1.png').exists())
         archive = self.export(self.chapters[0])
         self.assertEqual(clear_work_folders(self.chapters[0], self.output, include_result=True), (2, 2, []))
-        self.assertEqual(list((self.chapters[0] / 'result').iterdir()), [])
+        self.assertFalse((self.chapters[0] / 'result').exists())
         self.assertEqual((self.chapters[0] / '1.png').read_bytes(), b'source')
         self.assertTrue(archive.is_file())
 
@@ -122,7 +122,7 @@ class SeriesCleanupTests(unittest.TestCase):
         events = []
         run_jobs([Job(self.chapters[0], 'export')], settings, str(self.output), True, threading.Event(), events.append)
         self.assertIn(('status', 0, 'done', ''), events)
-        self.assertEqual(list((self.chapters[0] / 'result').iterdir()), [])
+        self.assertFalse((self.chapters[0] / 'result').exists())
         self.assertEqual(self.recycled, [])  # Chapter 2 is not exported yet.
         events.clear()
         run_jobs([Job(self.chapters[1], 'export')], settings, str(self.output), True, threading.Event(), events.append)

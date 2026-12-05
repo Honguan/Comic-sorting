@@ -754,7 +754,10 @@ class WorkflowTests(SharedTkTestCase):
                 app.drop_chapters(event(dx))
             self.assertEqual(str(tree.cget("cursor")), "")
 
+        tree.selection_set(parent)
+        self.assertEqual((app.selected_chapters(), app.selected_chapters(series=False)), (paths, []))
         tree.selection_set(chapters[:2])
+        self.assertEqual(app.selected_chapters(series=False), paths[:2])
         with mock.patch.object(q, "start") as start:
             drag(tree)
             self.assertEqual(q.jobs, [])
@@ -836,8 +839,15 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual([action_for(p, str(output)) for p in (fresh, translated, exported)],
                          ['translate', 'export', 'export'])
         self.assertEqual(action_for(exported, ''), 'translate')  # no Komga record to prove the export
+        self.assertEqual(action_for(exported, str(output), picked=True), 'translate')
+        self.assertEqual(action_for(translated, str(output), picked=True), 'export')
         q.add_paths([fresh, translated, exported])
         self.assertEqual([job.action for job in q.jobs], ['translate', 'export', 'export'])
+        q.jobs.clear()
+        q.add_paths([fresh, translated, exported], picked=[exported])  # picked alone: translate it again
+        self.assertEqual([job.action for job in q.jobs], ['translate', 'export', 'translate'])
+        q.jobs.clear()
+        q.add_paths([fresh, translated, exported])
         q.running = True
         q.add_paths([fresh], 'translate')
         q.running = False

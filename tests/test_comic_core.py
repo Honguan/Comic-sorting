@@ -254,8 +254,8 @@ class CleanupJunctionTests(unittest.TestCase):
                 self.assertEqual(sentinel.read_bytes(), b"keep")
                 self.assertEqual((nested / "preserved.png").read_bytes(), b"preserved")
                 self.assertTrue((inpainted / "remove.png").exists())
-                self.assertTrue(mask.is_dir())
-                self.assertEqual(list(mask.iterdir()), [])
+                self.assertTrue(inpainted.is_dir())  # a failed child keeps its folder
+                self.assertFalse(mask.exists())
                 self.assertEqual((result / "keep.png").read_bytes(), b"result")
             finally:
                 self.assertTrue(link.parent.resolve().is_relative_to(root.resolve()))

@@ -863,15 +863,16 @@ class TranslationQueue:
         except OSError as error:
             messagebox.showerror("開啟紀錄資料夾", str(error))
 
-    def add_paths(self, paths, action=None):
+    def add_paths(self, paths, action=None, picked=()):
         if self.running or self.app.manga_busy:
             return
         if action is not None and action not in ACTIONS:
             raise ValueError(action)
         affected = []
+        picked = {Path(path).resolve() for path in picked}
         for path in paths:
             path = Path(path).resolve()
-            job_action = action_for(path, self.app.komga_path.get()) if action is None else action
+            job_action = action_for(path, self.app.komga_path.get(), path in picked) if action is None else action
             self.count_generation += 1
             self.count_cache = {key: value for key, value in self.count_cache.items() if key != path}
             existing = next((job for job in self.jobs if job.path == path and job.action == job_action), None)
@@ -899,12 +900,12 @@ class TranslationQueue:
         if not paths:
             messagebox.showinfo("主佇列", "請先選擇父系列或章節")
             return
-        self.add_paths(paths)
+        self.add_paths(paths, picked=self.app.selected_chapters(series=False))
 
     def add_directory(self):
         path = filedialog.askdirectory()
         if path:
-            self.add_paths([path])
+            self.add_paths([path], picked=[path])
 
     def show_context_menu(self, event):
         if self.search_after is not None:

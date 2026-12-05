@@ -1,10 +1,8 @@
 """Disk-backed chapter checkpoints: preprocessing and clean-translation markers."""
 import bt_adapter
-from comic_core import load_json, save_json
+from comic_core import PREPARED_MARKER as MARKER, TRANSLATED_MARKER as TRANSLATED, load_json, save_json
 
 READY = ("pending", "prepared", "skipped")
-MARKER = ".comic-sorting-prepared.json"
-TRANSLATED = ".comic-sorting-translated.json"
 
 
 def signature(path):
