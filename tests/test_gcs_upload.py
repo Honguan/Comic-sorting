@@ -19,7 +19,7 @@ def md5(data):
 
 class FakeGcs(BaseHTTPRequestHandler):
     """Minimal JSON API: list, resumable init and PUT. corrupt=True returns a wrong md5Hash."""
-    objects, uploads, corrupt, fail_names = {}, [], False, set()
+    objects, uploads, corrupt, fail_names, types = {}, [], False, set(), {}
 
     def reply(self, status, body=b'', headers=()):
         self.send_response(status)
@@ -41,6 +41,7 @@ class FakeGcs(BaseHTTPRequestHandler):
     def do_POST(self):
         meta = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert meta['storageClass'] == 'STANDARD'
+        FakeGcs.types[meta['name']] = meta['contentType']
         self.reply(200, headers=[('Location', f'http://127.0.0.1:{self.server.server_port}/session/{quote(meta["name"])}')])
 
     def do_PUT(self):
@@ -59,7 +60,7 @@ class FakeGcs(BaseHTTPRequestHandler):
 
 class GcsUploadTests(unittest.TestCase):
     def setUp(self):
-        FakeGcs.objects, FakeGcs.uploads, FakeGcs.corrupt, FakeGcs.fail_names = {}, [], False, set()
+        FakeGcs.objects, FakeGcs.uploads, FakeGcs.corrupt, FakeGcs.fail_names, FakeGcs.types = {}, [], False, set(), {}
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), FakeGcs)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.client = GcsClient(lambda refresh=False: 'tok', f'http://127.0.0.1:{self.server.server_port}')
@@ -104,6 +105,13 @@ class GcsUploadTests(unittest.TestCase):
                          ['.comic-sorting-state.json', 'old.cbz.tmp', '第2話.cbz'])
         self.assertFalse(any(name.startswith('.') for name in FakeGcs.objects))
         self.assertTrue(self.source.is_dir())
+
+    def test_uploads_declare_content_type(self):
+        for rel, expected in (('作品 A/第1話.cbz', 'application/vnd.comicbook+zip'),
+                              ('作品 A/series.json', 'application/json')):
+            path = self.source / rel
+            self.client.upload('manga-komga', rel, path, path.stat().st_size, threading.Event())
+            self.assertEqual(FakeGcs.types[rel], expected)
 
     def test_selected_files_upload_alone_and_still_wait_when_recent(self):
         config = validate_settings(dict(bucket='manga-komga', prefix='', source=str(self.source), delete=True))

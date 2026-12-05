@@ -101,6 +101,9 @@ def md5_base64(path, stop):
     return base64.b64encode(digest.digest()).decode('ascii')
 
 
+CONTENT_TYPES = {'.cbz': 'application/vnd.comicbook+zip', '.json': 'application/json'}
+
+
 class GcsClient:
     def __init__(self, token, api=API):
         self.token, self.api, self.opener = token, api.rstrip('/'), build_opener(NoRedirect())
@@ -142,7 +145,8 @@ class GcsClient:
                 return objects
 
     def upload(self, bucket, name, path, size, stop):
-        metadata = json.dumps(dict(name=name, storageClass='STANDARD')).encode('utf-8')
+        content_type = CONTENT_TYPES.get(Path(name).suffix.lower(), 'application/octet-stream')
+        metadata = json.dumps(dict(name=name, storageClass='STANDARD', contentType=content_type)).encode('utf-8')
         headers, _ = self.call(
             'POST', f'{self.api}/upload/storage/v1/b/{quote(bucket, safe="")}/o?uploadType=resumable', metadata,
             {'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Length': str(size)})
