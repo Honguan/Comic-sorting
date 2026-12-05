@@ -2965,6 +2965,24 @@ class WorkflowTests(SharedTkTestCase):
         from queue_history import find_runs
         self.assertEqual(find_runs(self.app.history_path)[0]['status'], 'failed')
 
+    def test_manual_stop_returns_interrupted_job_to_the_next_start(self):
+        first, second = self.chapter('Chapter 1'), self.chapter('Chapter 2')
+        q = self.app.translation_queue
+        q.add_paths([first, second], 'translate')
+        with mock.patch.object(q, 'validate', return_value=True), mock.patch('translation_queue.threading.Thread'):
+            q.start()
+        q.request_stop()
+        for event in [('status', 0, 'done', ''), ('status', 1, 'running', ''),
+                      ('status', 1, 'cancelled', '已停止'), ('done',)]:
+            q.events.put(event)
+        q.poll()
+        self.assertEqual([job.status for job in q.jobs], ['done', 'pending'])
+        self.assertEqual(q.jobs[1].error, '')
+        self.assertEqual(q.start_targets(), (q.jobs[1],))
+        from queue_history import find_runs
+        run = find_runs(self.app.history_path)[0]
+        self.assertEqual(run['status'], 'cancelled')
+
     def test_parallel_cancel_and_pause_preserve_independent_progress(self):
         q = self.app.translation_queue
         q.jobs = [Job(self.folder / 'Chapter 1', 'translate'),

@@ -1025,6 +1025,17 @@ class TranslationQueue:
             return
         self.retry()
 
+    @staticmethod
+    def reset_status(job):
+        """Back to pending, or prepared when its preprocessing is still valid."""
+        job.status, job.error = "pending", ""
+        if job.action == "translate" and (job.path / MARKER).is_file():
+            try:
+                if prepared(job.path, image_files(job.path)):
+                    job.status = "prepared"
+            except (OSError, ValueError):
+                pass  # Missing sources remain pending for normal validation.
+
     def retry(self, targets=None):
         if self.running or self.app.manga_busy:
             return
@@ -1039,13 +1050,7 @@ class TranslationQueue:
         paths = {job.path for job in targets}
         self.count_cache = {key: value for key, value in self.count_cache.items() if key not in paths}
         for job in targets:
-            job.status, job.error = "pending", ""
-            if job.action == "translate" and (job.path / MARKER).is_file():
-                try:
-                    if prepared(job.path, image_files(job.path)):
-                        job.status = "prepared"
-                except (OSError, ValueError):
-                    pass  # Missing sources remain pending for normal validation.
+            self.reset_status(job)
             self.recount.add(job.path)
         self.tree.selection_set(items)
         for item in items:
@@ -1417,6 +1422,12 @@ class TranslationQueue:
             self.history_run['status'] = outcome
             self.save_history()
             self.notify_run()
+        if outcome == 'cancelled':
+            # A manual stop interrupts work, it does not fail it: the next start picks these up again.
+            for job in self.active_jobs:
+                if job.status == 'cancelled':
+                    self.reset_status(job)
+            self.render()
         self.running = False
         self.pause_requested.clear()
         self.paused_at = None
