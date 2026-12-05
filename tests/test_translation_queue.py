@@ -24,6 +24,14 @@ class TranslationQueueTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(run_outcome(*args), expected)
 
+    def test_clock_text_is_short_and_tolerates_missing_times(self):
+        from datetime import datetime
+        from translation_queue import clock_text
+        now = datetime.now().astimezone()
+        self.assertEqual(clock_text(now.replace(hour=13, minute=8).isoformat()), '13:08')
+        self.assertEqual(clock_text('2020-09-15T01:00:15+08:00'), '09-15 01:00')
+        self.assertEqual((clock_text(None), clock_text('bad')), ('—', '—'))
+
     def test_selection_details_page_counts(self):
         import tkinter as tk
         from tkinter import ttk

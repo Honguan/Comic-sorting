@@ -1571,10 +1571,18 @@ class WorkflowTests(SharedTkTestCase):
             failure, success, total = [call.args for call in send.call_args_list]
             self.assertEqual((failure[0], success[0], total[0]), ('failed', 'success', 'done'))
             self.assertNotIn('LLM_CAPACITY', failure[2])
-            self.assertIn('Series / Chapter 1', failure[2])
-            self.assertNotIn(str(self.folder), failure[2])
-            self.assertIn('完成 1｜異常 0｜失敗 1', total[2])
-            self.assertIn('00:00:30', total[2])
+            # The chapter name moved into the title so a phone shows it without expanding.
+            self.assertEqual(failure[1], '失敗：Series / Chapter 1')
+            self.assertEqual(success[1], '完成：Series / Chapter 2')
+            self.assertNotIn(str(self.folder), failure[1] + failure[2])
+            self.assertIn('滿載', failure[2])
+            self.assertIn('耗時 00:00:15', success[2])
+            self.assertEqual((failure[4], success[4]), (('x',), ('white_check_mark',)))
+            self.assertEqual(total[1], '佇列結束：1/2 項完成，需查看')
+            self.assertEqual(total[2].splitlines()[0], '完成 1｜失敗 1')  # Zero counts are left out.
+            self.assertIn('耗時 00:00:30', total[2])
+            self.assertIn('• Series / Chapter 1：', total[2])
+            self.assertEqual(total[4], ('warning',))
             self.assertFalse(q.running)
             self.assertFalse(q.stop.is_set())
 
@@ -1615,7 +1623,7 @@ class WorkflowTests(SharedTkTestCase):
         n = self.app.translation_queue.notifications
         entered, release = threading.Event(), threading.Event()
 
-        def delayed_publish(*_args):
+        def delayed_publish(*_args, **_kwargs):
             entered.set()
             release.wait(3)
             return 'NTFY_CLOUDFLARE_1010'

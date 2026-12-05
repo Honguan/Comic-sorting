@@ -713,7 +713,7 @@ class FileAggregatorApp:
     def notify_operation(self, title, message, failed=False):
         try:
             self.translation_queue.notifications.send(
-                "failed" if failed else "done", title, message, 4 if failed else 3)
+                "failed" if failed else "done", title, message, 4 if failed else 3, ("x",) if failed else ("broom",))
         except Exception:
             logger.warning("operation_notification_failed", exc_info=True)
 

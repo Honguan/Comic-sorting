@@ -35,6 +35,15 @@ STATUSES = {"pending": "待執行", "running": "執行中", "done": "完成",
             "failed": "失敗", "cancelled": "已停止", "blocked": "未執行"}
 
 
+
+def clock_text(timestamp):
+    """Short local time for notifications: HH:MM today, MM-DD HH:MM otherwise."""
+    try:
+        moment = datetime.fromisoformat(timestamp)
+    except (TypeError, ValueError):
+        return '—'
+    return moment.strftime('%H:%M' if moment.date() == datetime.now(moment.tzinfo).date() else '%m-%d %H:%M')
+
 def run_outcome(statuses, stopped, failure):
     """History status and closing message of a finished run; a worker crash outranks a manual stop."""
     if failure:
@@ -471,32 +480,48 @@ class TranslationQueue:
             return
         self.notified_jobs.add(index)
         record = self.history_run['jobs'][index]
-        lines = [f'{job.path.parent.name} / {job.path.name}',
-                 f'{ACTIONS[job.action]}: {STATUSES[job.status]}',
-                 '完成時間：{0}'.format(record.get('finished_at') or '—'),
-                 '總耗時：{0}'.format(elapsed_text(record.get('elapsed_seconds')))]
+        name = f'{job.path.parent.name} / {job.path.name}'
+        title, tag = {'done': ('完成', 'white_check_mark'), 'done_warning': ('完成（有異常）', 'warning'),
+                      'failed': ('失敗', 'x')}[job.status]
+        pages = self.count_cache.get(job.path)
+        facts = [ACTIONS[job.action], '耗時 ' + elapsed_text(record.get('elapsed_seconds'))]
+        if isinstance(pages, int):
+            facts.append(f'{pages} 頁')
+        lines = ['｜'.join(facts)]
         code, reason = error_info(job.status, job.error)
         if code:
             lines.append(reason)
+        lines.append('完成於 ' + clock_text(record.get('finished_at')))
         failed = job.status != 'done'
-        self.notifications.send('failed' if failed else 'success', '單項失敗／異常' if failed else '單項成功',
-                                '\n'.join(lines), 4 if failed else 3)
+        self.notifications.send('failed' if failed else 'success', f'{title}：{name}',
+                                '\n'.join(lines), 4 if failed else 3, (tag,))
 
     def notify_run(self):
         record = self.history_run
         if record is None or record['id'] == self.notified_run:
             return
         self.notified_run = record['id']
-        counts = {status: sum(job.status == status for job in self.active_jobs) for status in STATUSES}
-        lines = [STATUSES[record['status']],
-                 '完成 {0}｜異常 {1}｜失敗 {2}｜略過 {3}｜停止 {4}｜未執行 {5}'.format(
-                     counts['done'], counts['done_warning'], counts['failed'], counts['blocked'], counts['cancelled'], counts['pending']),
-                 '開始時間：{0}'.format(record['started_at']),
-                 '完成時間：{0}'.format(record.get('finished_at') or '—'),
-                 '總耗時：{0}'.format(elapsed_text(record.get('elapsed_seconds')))]
+        jobs = self.active_jobs
+        counts = {status: sum(job.status == status for job in jobs) for status in STATUSES}
+        done = counts['done'] + counts['done_warning']
+        title, tag = {'done': (f'佇列完成：{done}/{len(jobs)} 項', 'tada'),
+                      'done_warning': (f'佇列結束：{done}/{len(jobs)} 項完成，需查看', 'warning'),
+                      'cancelled': (f'佇列已停止：{done}/{len(jobs)} 項完成', 'stop_sign'),
+                      'failed': ('佇列異常中止', 'x')}.get(record['status'], (STATUSES[record['status']], 'warning'))
+        labels = (('done', '完成'), ('done_warning', '異常'), ('failed', '失敗'), ('blocked', '略過'),
+                  ('cancelled', '停止'), ('pending', '未執行'))
+        lines = ['｜'.join(f'{label} {counts[key]}' for key, label in labels if counts[key]) or '沒有執行任何項目',
+                 '{0} – {1}｜耗時 {2}'.format(clock_text(record['started_at']), clock_text(record.get('finished_at')),
+                                            elapsed_text(record.get('elapsed_seconds')))]
+        problems = [job for job in jobs if job.status in ('failed', 'done_warning', 'blocked')]
+        for job in problems[:5]:
+            reason = error_info(job.status, job.error)[1]
+            lines.append(f'• {job.path.parent.name} / {job.path.name}' + (f'：{reason}' if reason else ''))
+        if len(problems) > 5:
+            lines.append(f'…另有 {len(problems) - 5} 項，詳見歷史紀錄')
         if self.history_save_failed:
             lines.append('歷史紀錄儲存失敗')
-        self.notifications.send('done', '整批結束', '\n'.join(lines), 3 if record['status'] == 'done' else 4)
+        self.notifications.send('done', title, '\n'.join(lines), 3 if record['status'] == 'done' else 4, (tag,))
 
     def reset_bt_progress(self, total=None, enabled=None, names=None):
         for name in BT_STAGES if names is None else names:

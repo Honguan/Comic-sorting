@@ -54,7 +54,7 @@ def unprotect_token(value):
     return win32crypt.CryptUnprotectData(base64.b64decode(value, validate=True), None, None, None, 1)[1].decode('utf-8')
 
 
-def publish(settings, title, message, priority, stop):
+def publish(settings, title, message, priority, stop, tags=()):
     # Identify this client: some reverse proxies reject Python's default User-Agent.
     headers = {'Content-Type': 'application/json; charset=utf-8', 'User-Agent': 'Comic-sorting'}
     if settings['token']:
@@ -64,6 +64,8 @@ def publish(settings, title, message, priority, stop):
     if len(message.encode('utf-8')) > 3500:
         message = message.encode('utf-8')[:3500].decode('utf-8', errors='ignore') + '…'
     payload = dict(topic=settings['topic'], title=title, message=message, priority=priority)
+    if tags:
+        payload['tags'] = list(tags)  # ntfy shows known tag names as emoji before the title.
     request = Request(settings['server'] + '/', data=json.dumps(payload, ensure_ascii=False).encode('utf-8'), headers=headers)
     opener = build_opener(NoRedirect())
     for attempt in range(2):
@@ -204,9 +206,9 @@ class NtfyNotifications:
         except ValueError as error:
             self.status.set('NTFY_CONFIG: ' + str(error))
             return
-        self.enqueue(config, 'Comic sorting - 測試通知', 'ntfy 連線測試成功，這是 Comic sorting 的測試通知。', 3)
+        self.enqueue(config, '測試通知', 'ntfy 連線測試成功，這是 Comic sorting 的測試通知。', 3, ('bell',))
 
-    def send(self, event, title, message, priority=3):
+    def send(self, event, title, message, priority=3, tags=()):
         if not self.saved['enabled'] or not self.saved[event]:
             return
         if self.token_error:
@@ -217,9 +219,9 @@ class NtfyNotifications:
         except ValueError as error:
             self.status.set('NTFY_CONFIG: ' + str(error))
             return
-        self.enqueue(config, 'Comic sorting - ' + title, message, priority)
+        self.enqueue(config, title, message, priority, tags)
 
-    def enqueue(self, config, title, message, priority):
+    def enqueue(self, config, title, message, priority, tags=()):
         if self.closed.is_set():
             return
         if self.worker is None:
@@ -232,7 +234,7 @@ class NtfyNotifications:
                 logger.warning('ntfy_send_result code=NTFY_INTERNAL')
                 return
         try:
-            self.tasks.put_nowait((config, title, message, priority))
+            self.tasks.put_nowait((config, title, message, priority, tags))
         except queue.Full:
             self.status.set('NTFY_QUEUE_FULL: ' + '通知等待過多，已略過本則通知')
             logger.warning('ntfy_send_result code=NTFY_QUEUE_FULL')
@@ -250,7 +252,7 @@ class NtfyNotifications:
             if task is None or self.closed.is_set():
                 break
             try:
-                code = publish(*task, self.closed)
+                code = publish(*task[:4], self.closed, tags=task[4])
             except Exception:
                 code = 'NTFY_INTERNAL'
             logger.log(20 if code == 'NTFY_OK' else 30, 'ntfy_send_result code=%s', code)

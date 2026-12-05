@@ -48,6 +48,9 @@ class NtfyTests(unittest.TestCase):
             self.assertEqual((body['topic'], body['title'], body['priority']), ('test-topic', '佇列結束', 4))
             self.assertTrue(body['message'].startswith('漫畫完成\n'))
             self.assertLessEqual(len(body['message'].encode('utf-8')), 4096)
+            self.assertNotIn('tags', body)
+            self.assertEqual(publish(config, '完成', 'body', 3, threading.Event(), tags=('white_check_mark',)), 'NTFY_OK')
+            self.assertEqual(received.pop()[2]['tags'], ['white_check_mark'])
             Handler.redirect = True
             self.assertEqual(publish(config, 'redirect', 'test', 3, threading.Event()), 'NTFY_HTTP_307')
             self.assertEqual(len(received), 2)
