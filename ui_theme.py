@@ -14,8 +14,9 @@ def px(*values):
 def apply_theme(root):
     global SCALE
     SCALE = root.winfo_fpixels("1i") / 96
-    # Segoe UI has no CJK glyphs; JhengHei UI covers Traditional Chinese and Latin text alike.
-    family = "Microsoft JhengHei UI" if "Microsoft JhengHei UI" in font.families(root) else None
+    # Prefer the installed Iansui (芫荽) font; JhengHei UI is the fallback since Segoe UI has no CJK glyphs.
+    installed = font.families(root)
+    family = next((name for name in ("芫荽", "Microsoft JhengHei UI") if name in installed), None)
     for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont'):
         named = font.nametofont(name, root=root)
         named.configure(size=10, **({"family": family} if family else {}))
