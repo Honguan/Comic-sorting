@@ -14,7 +14,7 @@ from translation_queue import TranslationQueue
 from gcs_upload import GcsUploadPanel
 from app_logging import configure_logging, logger, log_path, redact
 import ui_theme
-from ui_theme import apply_theme, px
+from ui_theme import apply_theme, autohide, px
 from ui_interactions import LibraryTree, bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text
 from comic_core import (
     IMAGE_EXTENSIONS, FOLDER_KINDS, chapter_number, folder_kind, image_files, translation_status,
@@ -111,7 +111,9 @@ class FileAggregatorApp:
         self.panes = ttk.Panedwindow(self.root, orient="horizontal")
         self.panes.pack(fill="both", expand=True, padx=px(10), pady=px(8))
         self.panes.bind("<Map>", self.initialize_panes)
-        manga = ttk.Frame(self.panes, padding=px(8))
+        manga = ttk.Frame(self.panes, padding=px(8), width=px(360))
+        # A pane's size request resets its sash, so content re-layout must not reopen a collapsed library.
+        manga.pack_propagate(False)
         header = ttk.Frame(manga)
         header.pack(fill="x", pady=px(0, 6))
         ttk.Label(header, text="漫畫庫", style="TLabelframe.Label").pack(side="left")
@@ -165,7 +167,7 @@ class FileAggregatorApp:
             self.folder_tree.column(column, width=px(width), stretch=False)
         vertical = ttk.Scrollbar(list_frame, command=self.folder_tree.yview)
         horizontal = ttk.Scrollbar(list_frame, orient="horizontal", command=self.folder_tree.xview)
-        self.folder_tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.folder_tree.configure(yscrollcommand=vertical.set, xscrollcommand=autohide(horizontal))
         self.folder_tree.grid(row=0, column=0, sticky="nsew")
         vertical.grid(row=0, column=1, sticky="ns")
         horizontal.grid(row=1, column=0, sticky="ew")

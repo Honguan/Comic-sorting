@@ -203,6 +203,23 @@ class WorkflowTests(unittest.TestCase):
         family = tk.font.nametofont('TkDefaultFont', root=self.root).cget('family')
         self.assertIn(family, ('芫荽', 'Iansui'))
 
+    def test_horizontal_scrollbars_show_only_when_lists_overflow(self):
+        self.root.geometry('1024x780')
+        self.root.deiconify()
+        self.root.update()
+        for tree in (self.app.folder_tree, self.app.translation_queue.tree):
+            bar = next(child for child in tree.master.winfo_children()
+                       if isinstance(child, tk.ttk.Scrollbar) and str(child.cget('orient')) == 'horizontal')
+            self.assertEqual(tree.xview(), (0.0, 1.0))
+            self.assertFalse(bar.winfo_ismapped())
+            update = ui_theme.autohide(bar)
+            update('0.0', '0.5')
+            self.root.update()
+            self.assertTrue(bar.winfo_ismapped())
+            update('0.0', '1.0')
+            self.root.update()
+            self.assertFalse(bar.winfo_ismapped())
+
     def test_retry_failures_selects_only_failed_and_warning_without_starting(self):
         q = self.app.translation_queue
         statuses = ('done', 'failed', 'done_warning', 'pending', 'cancelled', 'blocked')

@@ -16,6 +16,17 @@ def px(*values):
     return scaled[0] if len(scaled) == 1 else scaled
 
 
+def autohide(scrollbar):
+    """Return a scroll command that shows a gridded scrollbar only while the content overflows."""
+    def update(first, last):
+        if float(first) <= 0 and float(last) >= 1:
+            scrollbar.grid_remove()
+        else:
+            scrollbar.grid()
+        scrollbar.set(first, last)
+    return update
+
+
 def load_bundled_font():
     """Register the bundled Iansui font for this process only; returns the number of fonts added."""
     FR_PRIVATE = 0x10

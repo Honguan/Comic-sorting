@@ -15,7 +15,7 @@ from ui_interactions import bind_search_shortcuts, bind_table_shortcuts, copy_ma
 
 from queue_worker import BT_STAGES, Job, run_jobs, translator_command
 from app_logging import logger, log_path
-from ui_theme import px
+from ui_theme import autohide, px
 from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count, load_json, save_json
 from queue_history import HistoryWindow, elapsed_text, save_run
 from queue_errors import error_info, error_summary
@@ -177,7 +177,7 @@ class TranslationQueue:
         self.tree.column("error_reason", width=px(220), minwidth=px(40), stretch=False)
         vertical = ttk.Scrollbar(tree_frame, command=self.tree.yview)
         horizontal = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=autohide(horizontal))
         self.tree.grid(row=0, column=0, sticky="nsew")
         vertical.grid(row=0, column=1, sticky="ns")
         horizontal.grid(row=1, column=0, sticky="ew")
