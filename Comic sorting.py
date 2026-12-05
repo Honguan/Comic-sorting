@@ -1,7 +1,6 @@
 import ctypes
 import os
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -18,12 +17,11 @@ import ui_theme
 from ui_theme import SEARCH_DELAY, TreeTooltip, apply_theme, autohide, px, restart_after
 from ui_interactions import LibraryTree, bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text
 from comic_core import (
-    IMAGE_EXTENSIONS, FOLDER_KINDS, chapter_number, folder_kind, image_files, translation_status,
+    FOLDER_KINDS, chapter_number, folder_kind, image_files, translation_status,
     natural_sort_key, updated_at, folder_size, format_size,
-    clear_work_folders, delete_manga_folder, source_fingerprint, remove_completed_series,
+    clear_work_folders, delete_manga_folder, remove_completed_series,
     output_path_for, validate_cbz, create_cbz, load_json, save_json, export_chapter,
-    is_link_or_junction,
-    get_folders_with_numbers, scan_folder_data,
+    get_folders_with_numbers, rescan_series, scan_folder_data,
 )
 
 
@@ -383,6 +381,21 @@ class FileAggregatorApp:
         threading.Thread(target=self.scan_worker, args=(base,), daemon=True).start()
         self.root.after(50, self.poll_scan_events)
 
+    def refresh_series(self, series_paths):
+        """Rescan only the given series after a queue run; fall back to a full scan when needed."""
+        base = self.scan_data[0] if self.scan_data else None
+        value = self.base_path.get().strip()
+        if not base or not value or Path(value).resolve() != base or self.manga_busy:
+            return self.load_folders()
+        self.set_manga_busy(True)
+        self.show_scan_progress("indeterminate")
+        self.scan_progress.start(12)
+        self.scan_started = time.monotonic()
+        self.scan_status_text.set("正在更新…")
+        self.scan_count = 0
+        threading.Thread(target=self.scan_worker, args=(base, set(series_paths)), daemon=True).start()
+        self.root.after(50, self.poll_scan_events)
+
     def source_is_current(self):
         if self.scan_data and self.base_path.get().strip() and Path(self.base_path.get()).resolve() != self.scan_data[0]:
             messagebox.showwarning("警告", "路徑已變更，請先成功重新掃描後再操作。", parent=self.root)
@@ -420,10 +433,11 @@ class FileAggregatorApp:
         self.scan_progress.stop()
         self.scan_progress.pack_forget()
 
-    def scan_worker(self, base):
+    def scan_worker(self, base, series=None):
         try:
-            logger.info("scan_start path=%s", base)
-            data = self.scan_folder_data(base, progress=lambda count: self.scan_events.put(("progress", count)))
+            logger.info("scan_start path=%s series=%s", base, len(series) if series else "all")
+            data = (rescan_series(base, self.scan_data[1], series) if series else
+                    self.scan_folder_data(base, progress=lambda count: self.scan_events.put(("progress", count))))
             self.scan_events.put(("done", base, data))
             logger.info("scan_done path=%s", base)
         except Exception as error:

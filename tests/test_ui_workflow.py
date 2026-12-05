@@ -226,6 +226,30 @@ class WorkflowTests(SharedTkTestCase):
             info.assert_called_once()
             self.assertFalse(app.manga_busy)
 
+    def test_refresh_series_updates_only_touched_series_without_full_scan(self):
+        first = self.chapter('Chapter 1')
+        base = first.parents[1]
+        self.app.base_path.set(str(base))
+        self.app.load_folders()
+        wait_until(self.root, lambda: not self.app.manga_busy and self.app.scan_data, 10, 'library scan')
+        (first.parent / 'Chapter 2' / 'result').mkdir(parents=True)
+        (first.parent / 'Chapter 2' / 'result' / '1.png').write_bytes(b'image')
+        with mock.patch.object(self.app, 'scan_folder_data', side_effect=AssertionError('full scan')):
+            self.app.refresh_series({first.parent})
+            wait_until(self.root, lambda: not self.app.manga_busy, 10, 'series refresh')
+        self.assertEqual([item[1] for item in self.app.folders], ['Chapter 1', 'Chapter 2'])
+        with mock.patch.object(self.app, 'load_folders') as full:
+            self.app.base_path.set(str(self.folder))
+            self.app.refresh_series({first.parent})
+        full.assert_called_once()  # Library path changed since the last scan.
+        q = self.app.translation_queue
+        q.active_jobs = (Job(first, 'translate', 'done'), Job(first.parent / 'Chapter 2', 'export', 'done'))
+        q.running = True
+        with mock.patch.object(self.app, 'refresh_series') as refresh:
+            q.finish_run()
+        refresh.assert_called_once_with({first.parent})
+        self.assertFalse(q.running)
+
     def test_horizontal_scrollbars_show_only_when_lists_overflow(self):
         self.root.geometry('1024x780')
         self.root.deiconify()
@@ -540,6 +564,7 @@ class WorkflowTests(SharedTkTestCase):
         self.assertIs(panel.files.winfo_toplevel(), self.app.gcs_window)
         self.app.komga_path.set(str(source))
         self.app.open_gcs()
+        wait_until(self.root, lambda: panel.files.get_children(), 5, 'GCS file listing')
         self.assertEqual(panel.files.get_children(), ("A/1.cbz", "A/2.cbz", "B/1.cbz"))
         self.assertEqual(panel.files.set("B/1.cbz", "status"), "30 分鐘內修改，暫不上傳")
         self.assertTrue(panel.upload_selected_button.instate(["disabled"]))
@@ -2545,6 +2570,11 @@ class WorkflowTests(SharedTkTestCase):
         table = window.detail_tables['basic']
         self.assertFalse(table.column('field', 'stretch'))
         self.assertTrue(table.column('value', 'stretch'))
+        window.geometry('1200x700')
+        self.root.update()
+        bars = [child for child in table.master.winfo_children() if isinstance(child, tk.ttk.Scrollbar)]
+        self.assertEqual(len(bars), 2)
+        self.assertFalse(any(bar.winfo_ismapped() for bar in bars))  # Empty table: nothing to scroll.
 
     def test_history_grand_totals_stay_at_bottom_and_ignore_filters_and_selection(self):
         from queue_history import save_run

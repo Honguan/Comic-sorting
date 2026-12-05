@@ -10,7 +10,7 @@ from tkinter import messagebox, ttk
 
 from app_logging import log_path, logger, redact
 from gcs_client import STALE_SECONDS, GcloudToken, GcsClient, library_files, run, validate_settings
-from ui_theme import autohide, px
+from ui_theme import px
 
 
 class GcsUploadPanel:
@@ -25,6 +25,8 @@ class GcsUploadPanel:
         self.auto = tk.BooleanVar(value=settings.get('gcs_auto_upload') is True)
         self.status = tk.StringVar(value='尚未上傳')
         self.events = queue.Queue()
+        self.listings = queue.Queue()
+        self.listing_generation = 0
         self.stop = threading.Event()
         self.worker = None
         self.settings_box = form = ttk.LabelFrame(settings_parent, text='GCS 雲端上傳', padding=px(8))
@@ -55,7 +57,6 @@ class GcsUploadPanel:
         self.files.configure(yscrollcommand=scroll.set)
         self.files.pack(side='left', fill='both', expand=True)
         scroll.pack(side='left', fill='y')
-        autohide(scroll)
         self.files.bind('<<TreeviewSelect>>', lambda _event: self.update_buttons())
         row = ttk.Frame(box)
         row.pack(fill='x', pady=px(4))
@@ -90,19 +91,36 @@ class GcsUploadPanel:
         return dict(bucket=config['bucket'], prefix=config['prefix'], delete=config['delete'])
 
     def refresh(self):
-        """List the source folder's uploadable files; item ids are relative POSIX paths."""
-        self.files.delete(*self.files.get_children())
-        source = Path(self.source().strip())
+        """List the Komga folder in a thread so a large library never freezes the window."""
+        self.listing_generation += 1
+        threading.Thread(target=self.list_files, args=(self.listing_generation, Path(self.source().strip())),
+                         daemon=True).start()
+        self.root.after(50, self.poll_listing)
+
+    def list_files(self, generation, source):
+        """Rows of (relative POSIX path, size text, status); item ids are the relative paths."""
         try:
-            paths = library_files(source) if source.is_dir() else []
-            now = time.time()
-            for path in paths:
+            now, rows = time.time(), []
+            for path in library_files(source) if source.is_dir() else []:
                 stat = path.stat()
-                relative = path.relative_to(source).as_posix()
                 status = '30 分鐘內修改，暫不上傳' if now - stat.st_mtime < STALE_SECONDS else '可上傳'
-                self.files.insert('', 'end', iid=relative, text=relative,
-                                  values=(f'{stat.st_size / 1048576:,.1f} MB', status))
+                rows.append((path.relative_to(source).as_posix(), f'{stat.st_size / 1048576:,.1f} MB', status))
+            self.listings.put((generation, rows, None))
         except OSError as error:
+            self.listings.put((generation, [], error))
+
+    def poll_listing(self):
+        try:
+            generation, rows, error = self.listings.get_nowait()
+        except queue.Empty:
+            self.root.after(50, self.poll_listing)
+            return
+        if generation != self.listing_generation:
+            return  # A newer refresh is running and will report its own result.
+        self.files.delete(*self.files.get_children())
+        for relative, size, status in rows:
+            self.files.insert('', 'end', iid=relative, text=relative, values=(size, status))
+        if error:  # Keep an upload summary on screen; only a failed listing replaces it.
             self.status.set('GCS_SCAN: ' + str(error))
         self.update_buttons()
 

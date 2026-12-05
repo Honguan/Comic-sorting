@@ -48,6 +48,8 @@ def run_outcome(statuses, stopped, failure):
 class TranslationQueue:
     def __init__(self, app, settings):
         self.app = app
+        # Fixed window parts, read once; app is still used for live state (busy, paths, settings).
+        self.root, self.queue_tab, self.settings_tab = app.root, app.queue_tab, app.settings_tab
         self.jobs = []
         self.active_jobs = ()
         self.events = queue.Queue()
@@ -92,7 +94,7 @@ class TranslationQueue:
 
     def build_settings_panel(self, settings):
         app = self.app
-        config_box = ttk.LabelFrame(app.settings_tab, text="BallonsTranslator", padding=px(8))
+        config_box = ttk.LabelFrame(self.settings_tab, text="BallonsTranslator", padding=px(8))
         config_box.pack(fill="x", padx=px(8), pady=px(8))
         for title, variable, directory in (("安裝路徑", self.installation, True),
                                           ("設定檔", self.config, False),
@@ -111,7 +113,7 @@ class TranslationQueue:
         settings_actions.pack(fill="x", pady=px(6, 0))
         self.button(settings_actions, "開啟原生設定介面", self.open_settings)
         self.button(settings_actions, "開啟紀錄資料夾", self.open_logs)
-        advanced = ttk.LabelFrame(app.settings_tab, text="進階", padding=px(8))
+        advanced = ttk.LabelFrame(self.settings_tab, text="進階", padding=px(8))
         advanced.pack(fill="x", padx=px(8), pady=px(0, 8))
         self.workflow_group = ttk.Frame(advanced)
         self.workflow_group.pack(fill="x")
@@ -128,11 +130,27 @@ class TranslationQueue:
 
     def build_queue_panel(self):
         app = self.app
-        box = ttk.Frame(app.queue_tab, padding=px(8))
+        box = ttk.Frame(self.queue_tab, padding=px(8))
         box.pack(fill="both", expand=True)
         app.build_enqueue_panel(box)
-        row = app.enqueue_header
-        # Visible step switches: what happens after a chapter is translated.
+        self.build_step_switches()
+        # Menu-only commands; update_controls fills action_states and menus read it when opened.
+        self.actions = {}
+        self.action_states = {}
+        self.menu_states = []
+        self.build_options_menu(app.enqueue_header)
+        footer = ttk.Frame(box)
+        footer.pack(side="bottom", fill="x")
+        self.build_search_row(box)
+        copy_paths = self.build_queue_tree(box)
+        self.build_footer(footer, copy_paths)
+
+    def idle_state(self):
+        return "disabled" if self.running or self.app.manga_busy else "normal"
+
+    def build_step_switches(self):
+        """Visible step switches: what happens after a chapter is translated."""
+        app = self.app
         self.step_buttons = {}
         for key, text, variable in (("export", "匯出 CBZ", self.export), ("webp", "轉成 WebP", app.export_webp),
                                     ("upload", "上傳 GCS", app.gcs_upload.auto), ("cleanup", "清理快取", self.cleanup),
@@ -149,10 +167,8 @@ class TranslationQueue:
             for index, button in enumerate(self.step_buttons.values()):
                 button.grid_configure(row=index // columns, column=index % columns)
         app.enqueue_steps.bind("<Configure>", reflow_steps)
-        # Menu-only commands; update_controls fills action_states and menus read it when opened.
-        self.actions = {}
-        self.action_states = {}
-        self.menu_states = []
+
+    def build_options_menu(self, row):
         options = ttk.Menubutton(row, text="選項")
         options.pack(side="right")
         options_menu = tk.Menu(options, tearoff=False)
@@ -165,8 +181,7 @@ class TranslationQueue:
         self.options_menu = options_menu
         self.controls.append(options)
 
-        footer = ttk.Frame(box)
-        footer.pack(side="bottom", fill="x")
+    def build_search_row(self, box):
         search_row = ttk.Frame(box)
         search_row.pack(fill="x", pady=px(4, 0))
         ttk.Label(search_row, text="搜尋").pack(side="left", padx=px(0, 6))
@@ -179,6 +194,8 @@ class TranslationQueue:
         self.search_count = tk.StringVar()
         ttk.Label(search_row, textvariable=self.search_count).pack(side="left")
 
+    def build_queue_tree(self, box):
+        """The queue table, its selection details and its right-click menu; returns the copy-paths command."""
         tree_frame = ttk.Frame(box)
         tree_frame.pack(fill="both", expand=True, pady=px(4))
         self.tree = ttk.Treeview(tree_frame, columns=("kind", "action", "pages", "status", "error_reason"), show="tree headings", height=3)
@@ -212,10 +229,14 @@ class TranslationQueue:
         self.search.trace_add("write", lambda *_args: self.filter_jobs())
         copy_paths = bind_table_shortcuts(self.tree, self.selected_paths)
         bind_search_shortcuts(self.search_entry, self.search, self.apply_queue_filter, self.tree)
-        idle = lambda: "disabled" if self.running or self.app.manga_busy else "normal"
         self.context_menu = tk.Menu(self.tree, tearoff=False)
-        self.menu_entry(self.context_menu, "移除佇列項目", lambda: self.remove(confirm=True), idle)
+        self.menu_entry(self.context_menu, "移除佇列項目", lambda: self.remove(confirm=True), self.idle_state)
         self.tree.bind("<Button-3>", self.show_context_menu)
+        return copy_paths
+
+    def build_footer(self, footer, copy_paths):
+        """Run buttons, operations menu, progress, elapsed time and the View menu."""
+        app = self.app
         row = ttk.Frame(footer)
         row.pack(fill="x")
         details_row = ttk.Frame(footer)
@@ -234,7 +255,7 @@ class TranslationQueue:
                 self.action_entry(self.operations_menu, label)
             self.operations_menu.add_separator()
         self.menu_entry(self.operations_menu, "排程啟動", self.scheduler.show, lambda: "normal")
-        self.menu_entry(self.operations_menu, "調整範圍與順序…", lambda: self.start(configure=True), idle)
+        self.menu_entry(self.operations_menu, "調整範圍與順序…", lambda: self.start(configure=True), self.idle_state)
         self.operations_menu.configure(postcommand=lambda: self.sync_menu(self.operations_menu))
         self.operations_button.configure(menu=self.operations_menu)
 
@@ -247,7 +268,7 @@ class TranslationQueue:
 
 
         self.menu_entry(self.context_menu, "執行選取項目", self.start,
-                        lambda: "normal" if idle() == "normal" and self.start_targets() else "disabled")
+                        lambda: "normal" if self.idle_state() == "normal" and self.start_targets() else "disabled")
         self.run_menu_index = self.context_menu.index("end")
         self.context_menu.add_command(label="取消選取", command=self.clear_selection)
         self.context_menu.add_command(label="複製漫畫名稱", command=lambda: copy_manga_names(
@@ -276,6 +297,19 @@ class TranslationQueue:
         stage_label.bind("<Configure>", lambda event: stage_label.configure(wraplength=event.width)
                          if event.width > 100 and not self.app.pane_zoom.animating else None)
         self.resize_widgets = (self.tree, summary_label, stage_label)  # Re-measured after a zoom settles.
+        self.build_stage_progress(progress_grid)
+        self.reset_bt_progress()
+        self.elapsed_label = tk.StringVar(value='00:00:00')
+        ttk.Label(elapsed_row, text="本次耗時" + "：").pack(side="left")
+        ttk.Label(elapsed_row, textvariable=self.elapsed_label).pack(side="left")
+        self.view_button = ttk.Menubutton(details_row, text="檢視")
+        self.navigation_buttons = (self.operations_button, self.view_button)
+        self.footer_buttons = (self.start_button, self.pause_button, self.stop_button)
+        for button in (*self.footer_buttons, self.operations_button):
+            button.pack_forget()
+        self.build_view_menu()
+
+    def build_stage_progress(self, progress_grid):
         progress_grid.columnconfigure(1, weight=1)
         self.bt_bars = {}
         self.bt_labels = {}
@@ -297,15 +331,9 @@ class TranslationQueue:
             self.time_labels[name] = tk.StringVar(value="累計耗時：{0}".format('—'))
             ttk.Label(progress_grid, textvariable=self.time_labels[name], style="Muted.TLabel").grid(
                 row=line, column=1, sticky="e", padx=px(8, 0))
-        self.reset_bt_progress()
-        self.elapsed_label = tk.StringVar(value='00:00:00')
-        ttk.Label(elapsed_row, text="本次耗時" + "：").pack(side="left")
-        ttk.Label(elapsed_row, textvariable=self.elapsed_label).pack(side="left")
-        self.view_button = ttk.Menubutton(details_row, text="檢視")
-        self.navigation_buttons = (self.operations_button, self.view_button)
-        self.footer_buttons = (self.start_button, self.pause_button, self.stop_button)
-        for button in (*self.footer_buttons, self.operations_button):
-            button.pack_forget()
+
+    def build_view_menu(self):
+        app = self.app
         self.view_menu = tk.Menu(self.view_button, tearoff=False)
         self.view_menu.add_command(label="各階段進度", command=self.toggle_progress)
         self.view_menu.add_command(label="歷史紀錄", command=self.open_history)
@@ -333,7 +361,7 @@ class TranslationQueue:
 
     def popup_panel(self, title):
         """Popup content and the function that shows or hides it."""
-        popup = tk.Toplevel(self.app.root)
+        popup = tk.Toplevel(self.root)
         popup.title(title)
         popup.geometry(f"{px(1000)}x{px(380)}")
         popup.minsize(px(760), px(340))
@@ -358,7 +386,7 @@ class TranslationQueue:
             self.history_window.deiconify()
             self.history_window.lift()
         else:
-            self.history_window = HistoryWindow(self.app.root, self.app.history_path, ACTIONS, STATUSES)
+            self.history_window = HistoryWindow(self.root, self.app.history_path, ACTIONS, STATUSES)
 
     def save_history(self, refresh=True):
         if self.history_run is None:
@@ -527,7 +555,7 @@ class TranslationQueue:
                 row, column, used = row + 1, 0, 0
             button.grid(row=row, column=column, sticky="w", padx=px(2), pady=px(2))
             column, used = column + 1, used + size
-        font = tkfont.nametofont("TkDefaultFont", root=self.app.root)
+        font = tkfont.nametofont("TkDefaultFont", root=self.root)
         name_min = min(px(180), width // 2)
         fixed = {"status": min(max(font.measure(value) for value in STATUSES.values()) + px(20), width - name_min),
                  "pages": max(px(90), font.measure("翻譯頁數") + px(16)),
@@ -629,7 +657,7 @@ class TranslationQueue:
         self.action_states["取消選取"] = "normal" if selection else "disabled"
 
     def filter_jobs(self):
-        self.search_after = restart_after(self.app.root, self.search_after, SEARCH_DELAY, self.apply_queue_filter)
+        self.search_after = restart_after(self.root, self.search_after, SEARCH_DELAY, self.apply_queue_filter)
 
     def apply_queue_filter(self):
         self.render()
@@ -637,7 +665,7 @@ class TranslationQueue:
 
     def render(self, refresh_counts=False):
         if self.search_after is not None:
-            self.app.root.after_cancel(self.search_after)
+            self.root.after_cancel(self.search_after)
             self.search_after = None
         if refresh_counts:
             self.count_cache.clear()
@@ -708,14 +736,14 @@ class TranslationQueue:
                     results[path] = None
             self.count_results.put((generation, results))
         threading.Thread(target=work, daemon=True).start()
-        self.count_after = self.app.root.after(50, self.poll_counts)
+        self.count_after = self.root.after(50, self.poll_counts)
 
     def close_counts(self, event):
-        if event.widget is self.app.root and self.search_after is not None:
-            self.app.root.after_cancel(self.search_after)
+        if event.widget is self.root and self.search_after is not None:
+            self.root.after_cancel(self.search_after)
             self.search_after = None
-        if event.widget is self.app.root and self.count_after is not None:
-            self.app.root.after_cancel(self.count_after)
+        if event.widget is self.root and self.count_after is not None:
+            self.root.after_cancel(self.count_after)
             self.count_after = None
 
     def poll_counts(self):
@@ -723,7 +751,7 @@ class TranslationQueue:
         try:
             generation, results = self.count_results.get_nowait()
         except queue.Empty:
-            self.count_after = self.app.root.after(50, self.poll_counts)
+            self.count_after = self.root.after(50, self.poll_counts)
             return
         self.counting = False
         if generation == self.count_generation:
@@ -845,7 +873,7 @@ class TranslationQueue:
                 self.jobs.append(existing)
             affected.append(str(id(existing)))
         self.render()
-        self.app.show_tab(self.app.queue_tab)
+        self.app.show_tab(self.queue_tab)
         visible = next((item for item in affected if self.tree.exists(item)), None)
         if visible:
             self.tree.see(visible)
@@ -915,7 +943,7 @@ class TranslationQueue:
         if confirm and not messagebox.askyesno(
                 "移除佇列項目",
                 "確定移除選取的 {0} 個佇列項目？\n漫畫資料夾與檔案會保留。".format(len(selected)),
-                parent=self.app.root, default=messagebox.NO):
+                parent=self.root, default=messagebox.NO):
             return
         self.jobs[:] = [job for job in self.jobs if str(id(job)) not in selected]
         self.changed()
@@ -1046,15 +1074,15 @@ class TranslationQueue:
 
     def validate(self, translate=False, jobs=None):
         pending = [job for job in (self.jobs if jobs is None else jobs) if job.status in READY]
-        error_tab = self.app.queue_tab
+        error_tab = self.queue_tab
         try:
             translating = translate or any(job.action == "translate" for job in pending)
             if translating:
-                error_tab = self.app.settings_tab
+                error_tab = self.settings_tab
                 if self.editor and self.editor.poll() is None:
                     raise ValueError("請先在 BallonsTranslator 儲存設定並關閉原生介面")
                 self.command()
-                error_tab = self.app.queue_tab
+                error_tab = self.queue_tab
             preparing = self.workflow_mode() == "prepare"
             exporting = not preparing and ((translate and self.export.get())
                                            or any(job.should_export(self.export.get()) for job in pending))
@@ -1063,12 +1091,12 @@ class TranslationQueue:
             if cleaning and translating and self.cleanup.get() and not self.export.get():
                 raise ValueError("請先勾選匯出 CBZ，再啟用清理")
             if (exporting or cleaning) and not self.app.komga_path.get().strip():
-                error_tab = self.app.settings_tab
+                error_tab = self.settings_tab
                 raise ValueError("請設定 Komga 輸出路徑")
             if exporting:
-                error_tab = self.app.settings_tab
+                error_tab = self.settings_tab
                 self.app.gcs_upload.queue_config()  # Reject a bad bucket before translating.
-                error_tab = self.app.queue_tab
+                error_tab = self.queue_tab
             return True
         except (OSError, ValueError) as error:
             logger.exception("queue_validation_failed")
@@ -1107,7 +1135,7 @@ class TranslationQueue:
         translations = [job for job in jobs if job.action == "translate"]
         series = list(dict.fromkeys(job.path.parent for job in translations))
         if len(series) > 1:
-            order = QueueStartDialog(self.app.root, series, reorder=True).result
+            order = QueueStartDialog(self.root, series, reorder=True).result
             if order is None:
                 return ()
             if order != series:
@@ -1116,7 +1144,7 @@ class TranslationQueue:
         elif len(series) == 1 and any(item.startswith(("series:", "path:")) for item in self.tree.selection()):
             singles = list(dict.fromkeys(job.path for job in translations if folder_kind(job.path.name) != "merged"))
             if len(singles) > 1:
-                chosen = QueueStartDialog(self.app.root, singles).result
+                chosen = QueueStartDialog(self.root, singles).result
                 if chosen is None:
                     return ()
                 excluded = set(singles).difference(chosen)
@@ -1165,7 +1193,7 @@ class TranslationQueue:
         self.pause_requested.clear()
         self.paused_at = None
         self.app.set_manga_busy(True)
-        self.app.show_tab(self.app.queue_tab)
+        self.app.show_tab(self.queue_tab)
         self.total.configure(maximum=len(self.active_jobs), value=0)
         self.stage.configure(value=0)
         self.stage.pack_forget()
@@ -1182,7 +1210,7 @@ class TranslationQueue:
                    self.app.komga_path.get(), True)
         threading.Thread(target=run_queue, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()
-        self.app.root.after(50, self.poll)
+        self.root.after(50, self.poll)
 
     def checkpoint(self):
         ready = threading.Event()
@@ -1261,26 +1289,10 @@ class TranslationQueue:
                 self.failure = event[2]
                 summary_changed = controls_changed = True
             elif event[0] == "paused":
-                self.paused_at = event[1]
-                elapsed = self.paused_at - self.started_at
-                self.elapsed_label.set(elapsed_text(elapsed))
-                self.label.set("佇列停止中" if self.stop.is_set() else "已暫停；按「繼續佇列」恢復")
-                for name in BT_STAGES:
-                    if self.bt_terminal.get(name) is None:
-                        self.show_bt_progress(name, "已暫停")
-                if self.history_run is not None:
-                    self.history_run['elapsed_seconds'] = elapsed
-                    self.save_history()
+                self.show_paused(event[1])
                 controls_changed = True
             elif event[0] == "resumed":
-                self.started_at += event[1]
-                self.paused_at = None
-                for name in BT_STAGES:
-                    if self.bt_terminal.get(name) == "已暫停":
-                        self.bt_terminal[name] = None
-                        self.show_bt_progress(name)
-                if not self.stop.is_set():
-                    self.label.set("佇列繼續處理")
+                self.show_resumed(event[1])
                 controls_changed = True
             elif event[0] == "stage_time":
                 _, index, name, seconds = event
@@ -1315,36 +1327,12 @@ class TranslationQueue:
                     self.history_run['elapsed_seconds'] = time.monotonic() - self.started_at
                     self.save_history()
             elif event[0] == "result":
-                if not self.open_after_completion.get():
-                    continue
-                path = event[1]
-                try:
-                    if path.is_dir():
-                        os.startfile(path)
-                    elif path.is_file():
-                        subprocess.Popen(f'explorer.exe /select,"{path}"')
-                    else:
-                        raise FileNotFoundError(path)
-                    logger.info("translation_result_opened path=%s", path)
-                except OSError as error:
-                    logger.exception("translation_result_open_failed path=%s", path)
-                    messagebox.showwarning("無法開啟結果位置", f"{path}\n\n{error}")
+                if self.open_after_completion.get():
+                    self.open_result(event[1])
             elif event[0] == "done":
                 if summary_changed:
                     self.update_summary()
-                outcome, message = run_outcome([job.status for job in self.active_jobs], self.stop.is_set(), self.failure)
-                if self.history_run is not None:
-                    self.history_run['status'] = outcome
-                    self.save_history()
-                    self.notify_run()
-                self.running = False
-                self.pause_requested.clear()
-                self.paused_at = None
-                self.app.set_manga_busy(False)
-                self.label.set(message)
-                self.app.save_settings()
-                if self.app.base_path.get():
-                    self.app.load_folders()
+                self.finish_run()
                 return
         if summary_changed:
             self.update_summary()
@@ -1352,4 +1340,55 @@ class TranslationQueue:
             self.update_controls()
         if changed and not self.app.save_settings():
             self.stop.set()
-        self.app.root.after(50, self.poll)
+        self.root.after(50, self.poll)
+
+    def show_paused(self, paused_at):
+        self.paused_at = paused_at
+        elapsed = self.paused_at - self.started_at
+        self.elapsed_label.set(elapsed_text(elapsed))
+        self.label.set("佇列停止中" if self.stop.is_set() else "已暫停；按「繼續佇列」恢復")
+        for name in BT_STAGES:
+            if self.bt_terminal.get(name) is None:
+                self.show_bt_progress(name, "已暫停")
+        if self.history_run is not None:
+            self.history_run['elapsed_seconds'] = elapsed
+            self.save_history()
+
+    def show_resumed(self, paused_seconds):
+        self.started_at += paused_seconds
+        self.paused_at = None
+        for name in BT_STAGES:
+            if self.bt_terminal.get(name) == "已暫停":
+                self.bt_terminal[name] = None
+                self.show_bt_progress(name)
+        if not self.stop.is_set():
+            self.label.set("佇列繼續處理")
+
+    def open_result(self, path):
+        try:
+            if path.is_dir():
+                os.startfile(path)
+            elif path.is_file():
+                subprocess.Popen(f'explorer.exe /select,"{path}"')
+            else:
+                raise FileNotFoundError(path)
+            logger.info("translation_result_opened path=%s", path)
+        except OSError as error:
+            logger.exception("translation_result_open_failed path=%s", path)
+            messagebox.showwarning("無法開啟結果位置", f"{path}\n\n{error}")
+
+    def finish_run(self):
+        """Record the outcome, release the library and refresh only the series this run touched."""
+        outcome, message = run_outcome([job.status for job in self.active_jobs], self.stop.is_set(), self.failure)
+        if self.history_run is not None:
+            self.history_run['status'] = outcome
+            self.save_history()
+            self.notify_run()
+        self.running = False
+        self.pause_requested.clear()
+        self.paused_at = None
+        self.app.set_manga_busy(False)
+        self.label.set(message)
+        self.app.save_settings()
+        if self.app.base_path.get():
+            self.app.refresh_series({job.path.parent for job in self.active_jobs})

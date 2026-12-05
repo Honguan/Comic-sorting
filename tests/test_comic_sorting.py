@@ -466,3 +466,27 @@ class ComicSortingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RescanSeriesTests(unittest.TestCase):
+    def test_rescan_series_matches_a_full_scan_for_the_touched_series_only(self):
+        from comic_core import rescan_series, scan_folder_data
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            def chapter(series, name):
+                path = base / series / name
+                path.mkdir(parents=True)
+                (path / "1.png").write_bytes(b"image")
+                return path
+            for series in ("Alpha", "Beta"):
+                chapter(series, "Chapter 1")
+            before = scan_folder_data(base)
+            chapter("Alpha", "Chapter 2")
+            expected = scan_folder_data(base)
+            chapter("Beta", "Chapter 2")  # Not rescanned, so it must stay unseen.
+            self.assertEqual(rescan_series(base, before, {base / "Alpha"}), expected)
+            import shutil
+            shutil.rmtree(base / "Alpha")
+            shutil.rmtree(base / "Beta" / "Chapter 2")
+            self.assertEqual(rescan_series(base, before, {base / "Alpha"}), scan_folder_data(base))
+            self.assertEqual(rescan_series(base, before, {base}), scan_folder_data(base))

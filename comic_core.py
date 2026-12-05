@@ -638,3 +638,34 @@ def scan_folder_data(base, progress=None):
         chapters.sort(key=lambda item: (item[2], natural_sort_key(item[1])))
     return (folders, series_groups, chapter_updates, chapter_sizes,
             ready_chapters, details, page_counts)
+
+
+def rescan_series(base, data, series_paths):
+    """Rescan only these series folders and merge them into an earlier scan_folder_data result.
+
+    Falls back to a full scan when a path is the library root or outside it."""
+    base = Path(base)
+    targets = {Path(path) for path in series_paths}
+    if any(target == base or base not in target.parents for target in targets):
+        return scan_folder_data(base)
+    folders, groups, updates, sizes, ready, details, counts = data
+    stale = lambda chapter: any(target in Path(chapter).parents for target in targets)
+    folders = [item for item in folders if not stale(item[0])]
+    groups = {series: chapters for series, chapters in groups.items() if not stale(Path(series) / "_")}
+    updates, sizes, details, counts = ({chapter: value for chapter, value in mapping.items() if not stale(chapter)}
+                                       for mapping in (updates, sizes, details, counts))
+    ready = {chapter for chapter in ready if not stale(chapter)}
+    for target in targets:
+        if not target.is_dir():
+            continue  # Removed after export: its chapters simply disappear.
+        part = scan_folder_data(target)
+        folders.extend(part[0])
+        groups.update(part[1])
+        updates.update(part[2])
+        sizes.update(part[3])
+        ready |= part[4]
+        details.update(part[5])
+        counts.update(part[6])
+    folders.sort(key=lambda item: (natural_sort_key(str(Path(item[0]).parent.relative_to(base))),
+                                  item[2], natural_sort_key(item[1])))
+    return folders, groups, updates, sizes, ready, details, counts
