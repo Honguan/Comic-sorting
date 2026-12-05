@@ -17,10 +17,8 @@ from queue_worker import BT_STAGES, Job, run_jobs, translator_command
 from app_logging import logger, log_path
 from ui_language import tr
 from ui_theme import px
-from queue_stats import SnapshotTotals
-from model_pricing import open_pricing
 from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count
-from queue_history import HistoryWindow, elapsed_text, save_run, usage_text, usage_columns, JEV_FIELDS, jev_totals, jev_columns, create_model_table, fill_model_usage
+from queue_history import HistoryWindow, elapsed_text, save_run
 from queue_errors import error_info, error_summary
 from ntfy_notifications import NtfyNotifications
 from queue_start_dialog import QueueStartDialog
@@ -61,11 +59,9 @@ class TranslationQueue:
         self.notified_jobs = set()
         self.notified_run = None
         self.stage_times = {}
-        self.retry_count = 0
         self.phase_jobs = {}
         self.editor = None
         self.controls = []
-        self.token_rates = dict(settings.get('bt_token_rates', {}))
         default = settings.get("bt_path", "")
         self.installation = tk.StringVar(value=settings.get("bt_path", default))
         self.config = tk.StringVar(value=settings.get("bt_config", str(Path(default) / "config" / "config.json") if default else ""))
@@ -103,7 +99,6 @@ class TranslationQueue:
         settings_actions.pack(fill="x", pady=px(6, 0))
         self.button(settings_actions, tr("開啟原生設定介面"), self.open_settings)
         self.button(settings_actions, tr("開啟紀錄資料夾"), self.open_logs)
-        self.button(settings_actions, tr('模型單價'), lambda: open_pricing(app.root, self.token_rates, app.save_settings))
         self.notifications = NtfyNotifications(app, settings)
         self.scheduler = QueueSchedule(self)
 
@@ -131,13 +126,12 @@ class TranslationQueue:
                 button.grid_configure(row=index // columns, column=index % columns)
         app.enqueue_steps.bind("<Configure>", reflow_steps)
         # Menu-only commands; update_controls fills action_states and menus read it when opened.
-        self.actions = {"翻譯頁數": self.edit_page_range}
+        self.actions = {}
         self.action_states = {}
         self.menu_states = []
         options = ttk.Menubutton(row, text=tr("選項"))
         options.pack(side="right")
         options_menu = tk.Menu(options, tearoff=False)
-        self.action_entry(options_menu, "翻譯頁數")
         options_menu.configure(postcommand=lambda: self.sync_menu(options_menu))
         options_menu.add_checkbutton(label=tr("完成後開啟資料夾"), variable=self.open_after_completion,
                                      command=self.output_options_changed)
@@ -228,7 +222,7 @@ class TranslationQueue:
         self.operations_menu.configure(postcommand=lambda: self.sync_menu(self.operations_menu))
         self.operations_button.configure(menu=self.operations_menu)
 
-        for label in ("重試", "上移", "下移", "移到最上", "移到最下", "翻譯頁數", "重新翻譯"):
+        for label in ("重試", "上移", "下移", "移到最上", "移到最下", "重新翻譯"):
             self.action_entry(self.context_menu, label)
         self.context_menu.add_separator()
         self.context_menu.add_command(label=tr("複製完整路徑"), accelerator="Ctrl+C", command=copy_paths)
@@ -293,28 +287,17 @@ class TranslationQueue:
             ttk.Label(progress_grid, textvariable=self.time_labels[name], style="Muted.TLabel").grid(
                 row=line, column=1, sticky="e", padx=px(8, 0))
         self.reset_bt_progress()
-        self.usage_records = SnapshotTotals(lambda key: key[1])
-        self.jev_records = SnapshotTotals()
-        self.jev_window = None
-        self.model_window = None
-        self.usage_labels = {}
-        usage_grid, self.toggle_usage = self.popup_panel(tr("本次佇列 LLM 消耗（非實際帳單）"))
         self.elapsed_label = tk.StringVar(value='00:00:00')
         ttk.Label(elapsed_row, text=tr("本次耗時") + "：").pack(side="left")
         ttk.Label(elapsed_row, textvariable=self.elapsed_label).pack(side="left")
-        self.jev_elapsed_label = tk.StringVar(value='—')
         self.history_button = ttk.Button(details_row, text=tr("歷史紀錄"), command=self.open_history, width=0)
-        self.stats_button = ttk.Button(details_row, text=tr("模型統計"), command=self.open_model_stats, width=0)
         self.progress_button = ttk.Button(details_row, text=tr("進度"), command=self.toggle_progress, width=0)
         self.view_button = ttk.Menubutton(details_row, text=tr("檢視"))
-        self.navigation_buttons = (self.operations_button, self.history_button, self.stats_button,
-                                   self.progress_button, self.view_button)
+        self.navigation_buttons = (self.operations_button, self.history_button, self.progress_button, self.view_button)
         self.footer_buttons = (self.workflow_group, self.start_button, self.pause_button, self.stop_button)
         for button in (*self.footer_buttons, self.operations_button):
             button.pack_forget()
         self.view_menu = tk.Menu(self.view_button, tearoff=False)
-        self.view_menu.add_command(label=tr("LLM 用量"), command=self.toggle_usage)
-        self.view_menu.add_command(label=tr("Jev 統計"), command=self.open_jev_stats)
         self.view_menu.add_command(label=tr("佇列摘要"), command=lambda: messagebox.showinfo(
             tr("佇列摘要"), self.summary.get().replace("｜", "\n").replace(" | ", "\n")))
         self.view_menu.add_separator()
@@ -322,20 +305,6 @@ class TranslationQueue:
         self.view_menu.configure(postcommand=lambda: self.view_menu.entryconfigure(
             "end", label=tr("放大佇列") if self.queue_restore_ratio is None else tr("還原佇列大小")))
         self.view_button.configure(menu=self.view_menu)
-
-        columns = ('scope', 'tokens', 'cost', 'requests', 'pricing', 'reporting')
-        self.usage_table = ttk.Treeview(usage_grid, columns=columns, show='headings', height=3)
-        for key, title, width in zip(columns, ('項目', 'Token 數', '預估金額（USD）', '請求數', '金額完整性', 'Token 完整性'), (70, 130, 130, 80, 145, 145)):
-            self.usage_table.heading(key, text=tr(title))
-            self.usage_table.column(key, width=px(width), minwidth=px(40), anchor='w' if key in ('scope', 'pricing', 'reporting') else 'e')
-        self.usage_table.grid(row=1, column=0, columnspan=2, sticky='ew')
-        usage_scroll = ttk.Scrollbar(usage_grid, command=self.usage_table.yview)
-        self.usage_table.configure(yscrollcommand=usage_scroll.set)
-        usage_scroll.grid(row=1, column=2, sticky='ns')
-        usage_grid.columnconfigure(1, weight=1)
-        for scope in ('OCR', 'Jev', 'translation', 'total'):
-            self.usage_labels[scope] = tk.StringVar()
-        self.show_usage()
 
     def restore_jobs(self, records):
         for record in records if isinstance(records, list) else []:
@@ -348,8 +317,7 @@ class TranslationQueue:
                 status, error = "cancelled", tr("上次執行中斷，請確認結果後重試")
             elif status not in STATUSES:
                 status = "pending"
-            self.jobs.append(Job(Path(record["path"]).resolve(), record["action"], status, error,
-                                 record.get("start_page", 1), record.get("end_page"), record.get("range_export") is True))
+            self.jobs.append(Job(Path(record["path"]).resolve(), record["action"], status, error))
 
     def toggle_queue_size(self):
         panes = self.app.panes
@@ -435,59 +403,6 @@ class TranslationQueue:
 
 
 
-    def open_model_stats(self):
-        if self.model_window is None or not self.model_window.winfo_exists():
-            self.model_window = tk.Toplevel(self.app.root)
-            self.model_window.title(tr('模型統計'))
-            self.model_window.geometry(f"{px(1200)}x{px(480)}")
-            frame = ttk.Frame(self.model_window, padding=px(8))
-            frame.pack(fill='both', expand=True)
-            self.model_usage_table = create_model_table(frame)
-        self.show_usage()
-        self.model_window.deiconify()
-        self.model_window.lift()
-
-
-    def open_jev_stats(self):
-        if self.jev_window is None or not self.jev_window.winfo_exists():
-            self.jev_window = tk.Toplevel(self.app.root)
-            self.jev_window.title(tr('Jev 統計'))
-            self.jev_window.geometry(f"{px(560)}x{px(480)}")
-            self.jev_table = ttk.Treeview(self.jev_window, columns=('field', 'value'), show='headings', height=len(JEV_FIELDS))
-            for key, title in (('field', '欄位'), ('value', '資料')):
-                self.jev_table.heading(key, text=tr(title))
-                self.jev_table.column(key, width=px(200), minwidth=px(80))
-            self.jev_table.pack(fill='both', expand=True, padx=px(8), pady=px(8))
-        self.show_usage()
-        self.jev_window.deiconify()
-        self.jev_window.lift()
-
-    def show_usage(self):
-        stats = self.jev_records.aggregate()
-        self.jev_elapsed_label.set(elapsed_text(stats.get('elapsed_seconds')))
-        if self.jev_window is not None and self.jev_window.winfo_exists():
-            self.jev_table.delete(*self.jev_table.get_children())
-            for label, value in zip(JEV_FIELDS.values(), jev_columns(stats)):
-                self.jev_table.insert('', 'end', values=(tr(label), value))
-        model_records = {}
-        for scope, label in self.usage_labels.items():
-            summary = self.usage_records.aggregate(scope)
-            records = [summary] if summary else []
-            model_records[scope] = records
-            label.set(usage_text(records))
-            if scope == 'Jev' and not records:
-                if self.usage_table.exists(scope):
-                    self.usage_table.delete(scope)
-                continue
-            title = {'OCR': 'OCR', 'Jev': 'Jev', 'translation': '翻譯', 'total': '合計'}[scope]
-            values = (tr(title), *usage_columns(records))
-            if self.usage_table.exists(scope):
-                self.usage_table.item(scope, values=values)
-            else:
-                self.usage_table.insert('', 'end', iid=scope, values=values)
-        if self.model_window is not None and self.model_window.winfo_exists():
-            fill_model_usage(self.model_usage_table, model_records)
-
     def open_history(self):
         if self.history_window and self.history_window.winfo_exists():
             self.history_window.refresh()
@@ -502,16 +417,11 @@ class TranslationQueue:
         record = self.history_run
         record['saved_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
         if refresh:
-            stages, usage = {}, {}
+            stages = {}
             for (index, stage), value in self.stage_times.items():
                 stages.setdefault(index, {})[stage] = value
-            for (index, scope), value in self.usage_records.items():
-                usage.setdefault(index, {})[scope] = dict(
-                    value, cost=str(value['cost']) if value['cost'] is not None else None)
             for index, (job, saved) in enumerate(zip(self.active_jobs, record['jobs'])):
-                saved.update(status=job.status, error=job.error,
-                             jev_stats=self.jev_records.get(index, {}),
-                             stage_seconds=stages.get(index, {}), usage=usage.get(index, {}))
+                saved.update(status=job.status, error=job.error, stage_seconds=stages.get(index, {}))
         try:
             save_run(self.app.history_path, record)
         except (OSError, sqlite3.Error, ValueError) as error:
@@ -553,13 +463,11 @@ class TranslationQueue:
 
     def settings(self):
         return dict(bt_path=self.installation.get(), bt_config=self.config.get(),
-                    bt_token_rates=dict(self.token_rates),
                     bt_workflow=self.workflow_mode(),
                     bt_python=self.python.get(), bt_export=self.export.get(), bt_cleanup=self.cleanup.get(),
                     bt_cleanup_result=self.cleanup_result.get(), bt_remove_series=self.remove_series.get(),
                     bt_open_after_completion=self.open_after_completion.get(),
-                    bt_jobs=[dict(path=str(job.path), action=job.action, status=job.status, error=job.error,
-                                  start_page=job.start_page, end_page=job.end_page, range_export=job.range_export)
+                    bt_jobs=[dict(path=str(job.path), action=job.action, status=job.status, error=job.error)
                              for job in self.jobs], **self.notifications.settings())
 
     def workflow_mode(self):
@@ -601,10 +509,6 @@ class TranslationQueue:
         code, reason = error_info(job.status, job.error)
         if code:
             lines.append(reason)
-        for scope, title in (('OCR', 'OCR'), ('Jev', 'Jev'), ('translation', '翻譯'), ('total', '合計')):
-            usage = self.usage_records.get((index, scope))
-            lines.append(f'{tr(title)}: {usage_text([usage] if usage else [])}')
-        lines.append(tr('預估金額非實際帳單；僅含已回報用量。'))
         failed = job.status != 'done'
         self.notifications.send('failed' if failed else 'success', tr('單項失敗／異常') if failed else tr('單項成功'),
                                 '\n'.join(lines), 4 if failed else 3)
@@ -621,10 +525,6 @@ class TranslationQueue:
                  tr('開始時間：{0}').format(record['started_at']),
                  tr('完成時間：{0}').format(record.get('finished_at') or '—'),
                  tr('總耗時：{0}').format(elapsed_text(record.get('elapsed_seconds')))]
-        for scope, title in (('OCR', 'OCR'), ('Jev', 'Jev'), ('translation', '翻譯'), ('total', '合計')):
-            summary = self.usage_records.aggregate(scope)
-            lines.append(f'{tr(title)}: {usage_text([summary] if summary else [])}')
-        lines.append(tr('預估金額非實際帳單；僅含已回報用量。'))
         if self.history_save_failed:
             lines.append(tr('歷史紀錄儲存失敗'))
         self.notifications.send('done', tr('整批結束'), '\n'.join(lines), 3 if record['status'] == 'done' else 4)
@@ -728,7 +628,7 @@ class TranslationQueue:
         if job:
             reason = error_summary(job.status, job.error)
             heading = f"{job.path.name} · {tr(STATUSES[job.status])}"
-            metadata = " · ".join((tr(ACTIONS[job.action]), self.page_range_text(job)))
+            metadata = tr(ACTIONS[job.action])
             self.selection_details.set("\n".join(filter(None, (heading, reason, metadata, str(job.path), summary))))
         else:
             heading = Path(item.split(":", 1)[1]).name if len(selection) == 1 else tr("已選取 {0} 個佇列項目").format(len(jobs))
@@ -737,7 +637,7 @@ class TranslationQueue:
             self.selection_details.set("\n".join(filter(None, (heading, preview, path, summary))))
 
     def selection_page_count(self, jobs):
-        keys = [(j.path, j.start_page, j.end_page) for j in jobs if j.action == "translate"]
+        keys = [j.path for j in jobs if j.action == "translate"]
         counts = [self.count_cache.get(key) for key in keys]
         text = tr("{0} 頁").format(f"{sum(count for count in counts if count is not None):,}")
         if counts and all(count is None for count in counts):
@@ -777,10 +677,8 @@ class TranslationQueue:
             tr("等待暫停") if self.pause_requested.is_set() else tr("暫停"))
         self.stop_button.configure(state="normal" if self.running else "disabled")
         selection = self.tree.selection()
-        single_translation = len(selection) == 1 and any(str(id(j)) == selection[0] and j.action == "translate" for j in self.jobs)
         selected = self.selected_job_ids()
         enabled = {
-            "翻譯頁數": single_translation,
             "移除選取": bool(selected),
             "重試": bool(self.retry_targets()),
             "重新翻譯": any(job.action == "translate" for job in self.retry_targets()),
@@ -794,13 +692,6 @@ class TranslationQueue:
         self.action_states = {label: "normal" if not busy and value else "disabled" for label, value in enabled.items()}
         # Deselecting is harmless while the queue runs.
         self.action_states["取消選取"] = "normal" if selection else "disabled"
-
-    def page_range_text(self, job):
-        if job.action != "translate":
-            return "—"
-        if job.start_page == 1 and job.end_page is None:
-            return tr("全部頁面")
-        return tr("第 {0}–{1} 頁").format(job.start_page, job.end_page if job.end_page is not None else tr("最後"))
 
     def filter_jobs(self):
         if self.search_after is not None:
@@ -827,8 +718,7 @@ class TranslationQueue:
                 open_groups[item] = self.tree.item(item, "open")
         self.tree.delete(*self.tree.get_children())
         self.pending_file_counts = {}
-        keys = {(j.path, j.start_page, j.end_page) for j in self.jobs}
-        keys.update((j.path, 1, None) for j in self.jobs)
+        keys = {j.path for j in self.jobs}
         self.count_cache = {key: value for key, value in self.count_cache.items() if key in keys}
         single_root = len({job.path.parent.parent for job in self.jobs}) == 1
         query = self.search.get().strip().replace("\\", "/").casefold()
@@ -836,8 +726,7 @@ class TranslationQueue:
         for index, job in enumerate(self.jobs, 1):
             item = str(id(job))
             if job.action == "translate" and job.status in READY:
-                key = (job.path, job.start_page, job.end_page)
-                self.pending_file_counts[item] = self.count_cache.get(key)
+                self.pending_file_counts[item] = self.count_cache.get(job.path)
             if query and query not in str(job.path).replace("\\", "/").casefold():
                 continue
             visible += 1
@@ -850,7 +739,7 @@ class TranslationQueue:
             if not self.tree.exists(series):
                 self.tree.insert(root, "end", iid=series, text=job.path.parent.name, open=bool(query) or open_groups.get(series, False))
             self.tree.insert(series, "end", iid=item, text=f"{index}. {job.path.name}", tags=(job.status,),
-                             values=(tr(FOLDER_KINDS[folder_kind(job.path.name)]), tr(ACTIONS[job.action]), self.page_range_text(job), tr(STATUSES[job.status]),
+                             values=(tr(FOLDER_KINDS[folder_kind(job.path.name)]), tr(ACTIONS[job.action]), "" if job.action == "translate" else "—", tr(STATUSES[job.status]),
                                      error_summary(job.status, job.error)))
         # One call: each selection change queues a <<TreeviewSelect>> that reruns update_controls.
         restored = [item for item in selected if self.tree.exists(item)]
@@ -868,28 +757,22 @@ class TranslationQueue:
     def count_pages(self):
         if self.counting:
             return
-        keys = {(j.path, j.start_page, j.end_page) for j in self.jobs
-                if j.action == "translate"}
+        keys = {j.path for j in self.jobs if j.action == "translate"}
         missing = keys.difference(self.count_cache)
         if not missing:
             return
         self.counting = True
         generation = self.count_generation
         totals = {path: count for path, count in getattr(self.app, 'chapter_page_counts', {}).items() if path not in self.recount}
-        self.recount.difference_update(path for path, _, _ in missing)
-        totals.update({path: count for (path, first, last), count in self.count_cache.items()
-                       if first == 1 and last is None and count is not None})
+        self.recount.difference_update(missing)
         def work():
             results = {}
-            for path, first, last in missing:
+            for path in missing:
                 try:
-                    if path not in totals:
-                        totals[path] = image_count(path)
-                    pages = range(totals[path])
-                    results[path, 1, None] = len(Job(path, "translate").select_pages(pages))
-                    results[path, first, last] = len(Job(path, "translate", start_page=first, end_page=last).select_pages(pages))
+                    count = totals[path] if path in totals else image_count(path)
+                    results[path] = count or None  # A chapter without pages cannot be translated.
                 except (OSError, ValueError, TypeError):
-                    results[path, first, last] = None
+                    results[path] = None
             self.count_results.put((generation, results))
         threading.Thread(target=work, daemon=True).start()
         self.count_after = self.app.root.after(50, self.poll_counts)
@@ -912,7 +795,7 @@ class TranslationQueue:
         self.counting = False
         if generation == self.count_generation:
             self.count_cache.update(results)
-        self.pending_file_counts = {str(id(j)): self.count_cache.get((j.path, j.start_page, j.end_page))
+        self.pending_file_counts = {str(id(j)): self.count_cache.get(j.path)
                                     for j in self.jobs if j.action == "translate" and j.status in READY}
         self.update_group_counts()
         self.update_summary()
@@ -925,12 +808,11 @@ class TranslationQueue:
             item = str(id(job))
             if not self.tree.exists(item):
                 continue
-            key = (job.path, job.start_page, job.end_page)
+            key = job.path
             count = self.count_cache.get(key)
             if job.action == "translate":
                 pages = tr("{0} 頁").format(f"{count:,}") if count is not None else tr("計數中") if key not in self.count_cache else tr("無法計數")
-                self.tree.set(item, "pages", pages if job.start_page == 1 and job.end_page is None
-                              else f"{pages}（{self.page_range_text(job)}）")
+                self.tree.set(item, "pages", pages)
             for group in ("path:" + str(job.path.parent.parent), "series:" + str(job.path.parent)):
                 paths, keys = groups.setdefault(group, (set(), set()))
                 paths.add(job.path)
@@ -958,14 +840,14 @@ class TranslationQueue:
             files = "｜" + tr("頁數尚未確認")
         notes = ""
         unknown = counts.count(None)
-        calculating = sum((j.path, j.start_page, j.end_page) not in self.count_cache for j in self.jobs
+        calculating = sum(j.path not in self.count_cache for j in self.jobs
                           if j.action == "translate" and j.status in READY)
         if calculating:
             notes += tr("（{0} 項計數中）").format(calculating)
         if unknown > calculating:
             notes += tr("（{0} 項無法計數）").format(unknown - calculating)
         failures = sum(j.status == "failed" for j in self.jobs)
-        retries = tr("｜失敗 {0}｜本次重試 {1}").format(failures, self.retry_count) if failures or self.retry_count else ""
+        retries = tr("｜失敗 {0}").format(failures) if failures else ""
         pending = sum(j.status in READY for j in self.jobs)
         done = sum(j.status in ("done", "done_warning") for j in self.jobs)
         attention = sum(j.status in ("failed", "cancelled", "blocked") for j in self.jobs)
@@ -1020,7 +902,7 @@ class TranslationQueue:
             path = Path(path).resolve()
             job_action = action_for(path, self.app.komga_path.get()) if action is None else action
             self.count_generation += 1
-            self.count_cache = {key: value for key, value in self.count_cache.items() if key[0] != path}
+            self.count_cache = {key: value for key, value in self.count_cache.items() if key != path}
             existing = next((job for job in self.jobs if job.path == path and job.action == job_action), None)
             if existing:
                 self.recount.add(path)
@@ -1138,15 +1020,15 @@ class TranslationQueue:
             self.apply_queue_filter()
         self.count_generation += 1
         paths = {job.path for job in targets}
-        self.count_cache = {key: value for key, value in self.count_cache.items() if key[0] not in paths}
+        self.count_cache = {key: value for key, value in self.count_cache.items() if key not in paths}
         for job in targets:
             job.status, job.error = "pending", ""
             if job.action == "translate" and (job.path / MARKER).is_file():
                 try:
-                    if prepared(job.path, job.select_pages(image_files(job.path))):
+                    if prepared(job.path, image_files(job.path)):
                         job.status = "prepared"
                 except (OSError, ValueError):
-                    pass  # Missing sources or an invalid range remain pending for normal validation.
+                    pass  # Missing sources remain pending for normal validation.
             self.recount.add(job.path)
         self.tree.selection_set(items)
         for item in items:
@@ -1189,70 +1071,8 @@ class TranslationQueue:
         for job in self.jobs:
             if str(id(job)) in selected:
                 status = tr("前處理完成／待翻譯") if job.status == "prepared" else tr(STATUSES[job.status])
-                messagebox.showinfo(tr("工作詳情"), f"{job.path}\n{tr(ACTIONS[job.action])} / {status}\n{self.page_range_text(job)}\n\n{error_summary(job.status, job.error)}")
+                messagebox.showinfo(tr("工作詳情"), f"{job.path}\n{tr(ACTIONS[job.action])} / {status}\n\n{error_summary(job.status, job.error)}")
                 break
-
-    def edit_page_range(self):
-        selection = self.tree.selection()
-        if self.running or self.app.manga_busy or len(selection) != 1:
-            return
-        job = next((j for j in self.jobs if str(id(j)) == selection[0] and j.action == "translate"), None)
-        if job is None:
-            return
-        images = image_files(job.path)
-        if not images:
-            messagebox.showerror(tr("翻譯頁數"), tr("指定路徑沒有圖片，請選擇章節或整合輸出"))
-            return
-        dialog = tk.Toplevel(self.app.root)
-        dialog.title(tr("翻譯頁數"))
-        dialog.transient(self.app.root)
-        dialog.resizable(False, False)
-        box = ttk.Frame(dialog, padding=px(12))
-        box.pack(fill="both", expand=True)
-        ttk.Label(box, text=job.path.name).grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(box, text=tr("共 {0} 頁；檔名自然排序，含起訖頁").format(len(images))).grid(row=1, column=0, columnspan=2, sticky="w", pady=px(6))
-        start = tk.StringVar(dialog, value=str(job.start_page))
-        end = tk.StringVar(dialog, value="" if job.end_page is None else str(job.end_page))
-        for row, title, variable in ((2, "起始頁", start), (3, "結束頁（空白到最後）", end)):
-            ttk.Label(box, text=tr(title)).grid(row=row, column=0, sticky="w", pady=px(3))
-            ttk.Spinbox(box, from_=1, to=len(images), textvariable=variable, width=12).grid(row=row, column=1, padx=px(12, 0))
-        range_export = tk.BooleanVar(dialog, value=job.range_export)
-        export_check = ttk.Checkbutton(box, text=tr("指定頁面完成後匯出 CBZ"), variable=range_export)
-        export_check.grid(row=4, column=0, columnspan=2, sticky="w", pady=px(8, 0))
-        ttk.Label(box, text=tr("勾選後才匯出整章 CBZ；須全章結果齊全。"),
-                  wraplength=px(420)).grid(row=5, column=0, columnspan=2, sticky="w")
-
-        def update_export(*_args):
-            export_check.configure(state="disabled" if start.get().strip() == "1" and not end.get().strip() else "normal")
-
-        start.trace_add("write", update_export)
-        end.trace_add("write", update_export)
-        update_export()
-
-        def save():
-            try:
-                first = int(start.get())
-                last = int(end.get()) if end.get().strip() else None
-                Job(job.path, "translate", start_page=first, end_page=last).select_pages(images)
-            except ValueError:
-                messagebox.showerror(tr("翻譯頁數"), tr("翻譯頁數必須介於 1 至 {0}，且起始頁不可大於結束頁").format(len(images)), parent=dialog)
-                return
-            if (job.start_page, job.end_page, job.range_export) != (first, last, range_export.get()):
-                job.start_page, job.end_page, job.range_export = first, last, range_export.get()
-                job.status, job.error = "pending", ""
-                self.changed()
-            dialog.destroy()
-
-        buttons = ttk.Frame(box)
-        buttons.grid(row=6, column=0, columnspan=2, pady=px(12, 0))
-        ttk.Button(buttons, text=tr("全部頁面"), command=lambda: (start.set("1"), end.set(""), range_export.set(False))).pack(side="left", padx=px(3))
-        ttk.Button(buttons, text=tr("套用"), command=save).pack(side="left", padx=px(3))
-        ttk.Button(buttons, text=tr("取消"), command=dialog.destroy).pack(side="left", padx=px(3))
-        dialog.bind("<Return>", lambda _event: save())
-        dialog.bind("<Escape>", lambda _event: dialog.destroy())
-        dialog.grab_set()
-        box.grid_slaves(row=2, column=1)[0].focus_set()
-        return dialog
 
     def confirm_cleanup(self):
         if self.workflow_mode() == "prepare":
@@ -1369,19 +1189,14 @@ class TranslationQueue:
             return
         if not self.app.save_settings():
             return
-        self.retry_count = 0
         self.phase_jobs.clear()
         self.bt_job_indices.clear()
         self.update_summary()
         self.stage_times.clear()
-        self.usage_records.clear()
-        self.jev_records.clear()
         self.notified_jobs.clear()
         self.history_run = dict(id=uuid.uuid4().hex, started_at=datetime.now().astimezone().isoformat(timespec='seconds'),
                                 finished_at=None, elapsed_seconds=None, status='running',
-                                jobs=[dict(path=str(job.path), action=job.action, start_page=job.start_page,
-                                           end_page=job.end_page, range_export=job.range_export)
-                                      for job in self.active_jobs])
+                                jobs=[dict(path=str(job.path), action=job.action) for job in self.active_jobs])
         if not self.save_history():
             self.history_run = None
             self.history_save_failed = False
@@ -1391,7 +1206,6 @@ class TranslationQueue:
         self.elapsed_label.set('00:00:00')
         for label in self.time_labels.values():
             label.set(tr("累計耗時：{0}").format('—'))
-        self.show_usage()
         self.stop.clear()
         self.pause_requested.clear()
         self.paused_at = None
@@ -1428,7 +1242,6 @@ class TranslationQueue:
             now = time.monotonic() if self.paused_at is None else self.paused_at
             self.elapsed_label.set(elapsed_text(now - self.started_at))
         changed = False
-        statistics_changed = False
         controls_changed = False
         summary_changed = False
         for _ in range(100):
@@ -1516,15 +1329,6 @@ class TranslationQueue:
                 self.time_labels[name].set(tr("累計耗時：{0}").format(elapsed_text(total)))
                 self.bt_elapsed[name] = seconds
                 self.show_bt_progress(name)
-            elif event[0] == "usage":
-                self.usage_records[event[1], event[2]['scope']] = event[2]
-                statistics_changed = True
-            elif event[0] == "retry":
-                self.retry_count += 1
-                summary_changed = True
-            elif event[0] == "jev_stats":
-                self.jev_records[event[1]] = event[2]
-                statistics_changed = True
             elif event[0] == "job_time" and self.history_run is not None:
                 self.history_run['jobs'][event[1]].update(started_at=event[2], finished_at=event[3], elapsed_seconds=event[4])
                 self.notify_job(event[1])
@@ -1566,8 +1370,6 @@ class TranslationQueue:
                     logger.exception("translation_result_open_failed path=%s", path)
                     messagebox.showwarning(tr("無法開啟結果位置"), f"{path}\n\n{error}")
             elif event[0] == "done":
-                if statistics_changed:
-                    self.show_usage()
                 if summary_changed:
                     self.update_summary()
                 if self.history_run is not None:
@@ -1584,8 +1386,6 @@ class TranslationQueue:
                 if self.app.base_path.get():
                     self.app.load_folders()
                 return
-        if statistics_changed:
-            self.show_usage()
         if summary_changed:
             self.update_summary()
         if controls_changed:

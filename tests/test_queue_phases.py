@@ -10,7 +10,12 @@ from unittest.mock import Mock, patch
 
 from comic_core import load_json, save_json
 from queue_phases import MARKER, TRANSLATED, mark_prepared, prepared
-from queue_worker import Job, run_jobs, run_translation
+from queue_worker import Job, run_jobs
+
+
+def phase_of(command):
+    """The phase a fake BT run was asked for, read from its config flags."""
+    return 'translate' if load_json(command[1], {})['module']['enable_translate'] else 'prepare'
 
 
 class PhaseTests(unittest.TestCase):
@@ -62,9 +67,9 @@ class PhaseTests(unittest.TestCase):
                         raise RuntimeError('Sign in with ChatGPT to use Codex.')
                     self.assertEqual(config.parent.resolve(), self.config.parent.resolve())
                     data = load_json(config, {})
-                    self.assertEqual(data['module']['enable_translate'], kw['request']['phase'] == 'translate')
+                    self.assertEqual(data['module']['enable_translate'], phase_of(command) == 'translate')
                     save_json(Path(str(config) + '.tmp'), data)
-                    if kw['request']['phase'] == 'prepare':
+                    if phase_of(command) == 'prepare':
                         self.artifacts(path)
                     else:
                         (path / 'result').mkdir(exist_ok=True)
@@ -85,7 +90,7 @@ class PhaseTests(unittest.TestCase):
         sessions, calls = {}, []
         def execute(command, root, env, stop, progress, **kw):
             path = Path(command[0])
-            phase = kw['request']['phase']
+            phase = phase_of(command)
             sessions.setdefault(phase, []).append(kw['session'])
             calls.append((phase, path.name))
             if phase == 'prepare':
@@ -100,8 +105,6 @@ class PhaseTests(unittest.TestCase):
                     self.assertTrue(preparing_second.wait(3))
                 (path / 'result').mkdir()
                 (path / 'result/[1].png').write_bytes(b'translated')
-            kw['retry']()
-            kw['usage'](dict(scope='total', requests=1, total_tokens=2, cost=None))
         with patch('queue_worker.TranslationSession') as session:
             session.side_effect = lambda *a: Mock()
             events = self.run_mode('parallel', execute)
@@ -113,8 +116,6 @@ class PhaseTests(unittest.TestCase):
             self.assertIs(sessions[phase][0], sessions[phase][1])
             sessions[phase][0].close.assert_called_once_with(graceful=True)
         self.assertIsNot(sessions['prepare'][0], sessions['translate'][0])
-        self.assertEqual([e for e in wrapped if e[0] == 'usage'][-1][2]['requests'], 2)
-        self.assertEqual(wrapped.count(('retry',)), 4)
         self.assertEqual(events.count(('done',)), 1)
         self.assertEqual([e for e in events if e[0] == 'total'][-1][1], 2)
 
@@ -132,7 +133,7 @@ class PhaseTests(unittest.TestCase):
                     if event[0] == 'paused':
                         paused.set()
                 def execute(command, root, env, stopping, progress, **kw):
-                    phase = kw['request']['phase']
+                    phase = phase_of(command)
                     calls.append(phase)
                     entered.set()
                     if scenario == 'stop':
@@ -183,7 +184,7 @@ class PhaseTests(unittest.TestCase):
         active = {phase: threading.Event() for phase in ('prepare', 'translate')}
         sessions, events = {}, []
         def execute(command, root, env, stopping, progress, **kw):
-            path, phase = Path(command[0]), kw['request']['phase']
+            path, phase = Path(command[0]), phase_of(command)
             sessions[phase] = kw['session']
             if phase == 'prepare' and path == self.jobs[0].path:
                 self.artifacts(path)
@@ -216,7 +217,7 @@ class PhaseTests(unittest.TestCase):
         from queue_parallel import run_parallel_jobs
         events, calls = [], []
         def execute(command, root, env, stopping, progress, **kw):
-            calls.append(kw['request']['phase'])
+            calls.append(phase_of(command))
             self.artifacts(Path(command[0]))
         def checkpoint():
             return not any(e[0] == 'phase_event' and e[2][0] == 'status'
@@ -237,7 +238,7 @@ class PhaseTests(unittest.TestCase):
         self.jobs.append(Job(self.jobs[0].path, 'export'))
         order = []
         def execute(command, root, env, stop, progress, **kw):
-            path, phase = Path(command[0]), kw['request']['phase']
+            path, phase = Path(command[0]), phase_of(command)
             order.append((phase, path.name))
             if phase == 'prepare':
                 self.artifacts(path)
@@ -268,7 +269,7 @@ class PhaseTests(unittest.TestCase):
         mark_prepared(path, [path / '[1].png'])
         calls = []
         def execute(command, root, env, stop, progress, **kw):
-            path, phase = Path(command[0]), kw['request']['phase']
+            path, phase = Path(command[0]), phase_of(command)
             calls.append((phase, path.name))
             if phase == 'prepare':
                 self.artifacts(path)
@@ -283,7 +284,7 @@ class PhaseTests(unittest.TestCase):
     def test_parallel_failed_preprocessing_is_not_translated(self):
         calls = []
         def execute(command, root, env, stop, progress, **kw):
-            path, phase = Path(command[0]), kw['request']['phase']
+            path, phase = Path(command[0]), phase_of(command)
             calls.append((phase, path.name))
             if phase == 'prepare':
                 if path == self.jobs[0].path:
@@ -300,13 +301,12 @@ class PhaseTests(unittest.TestCase):
         statuses = [e[2] for e in events if e[0] == 'phase_event' and e[2][0] == 'status']
         self.assertEqual([e[2] for e in statuses if e[1] == 0][-1], 'failed')
 
-    def test_two_pass_order_configs_models_and_usage(self):
+    def test_two_pass_order_configs_and_sessions(self):
         calls, sessions = [], {}
         def execute(command, root, env, stop, progress, **kw):
             path, config = Path(command[0]), load_json(command[1], {})
-            phase = kw['request']['phase']
+            phase = phase_of(command)
             calls.append((phase, path.name))
-            kw['retry']()
             sessions.setdefault(phase, []).append(kw['session'])
             self.assertEqual(config['other'], 'preserve')
             self.assertEqual(config['module']['enable_translate'], phase == 'translate')
@@ -318,8 +318,6 @@ class PhaseTests(unittest.TestCase):
                 self.assertTrue(prepared(path, [path / '[1].png']))
                 (path / 'result').mkdir()
                 (path / 'result/[1].png').write_bytes(b'translated')
-            kw['usage'](dict(scope='total', requests=1, total_tokens=10, cost=None if phase == 'prepare' else '0.3',
-                             missing_usage_requests=0, unpriced_requests=int(phase == 'prepare')))
         with patch('queue_worker.TranslationSession') as session:
             session.side_effect = lambda *a: Mock()
             events = self.run_mode('two_pass', execute)
@@ -332,33 +330,8 @@ class PhaseTests(unittest.TestCase):
             values[0].close.assert_called_once_with(graceful=True)
         self.assertEqual([e[2] for e in events if e[0] == 'status'],
                          ['running', 'prepared', 'running', 'prepared', 'running', 'done', 'running', 'done'])
-        self.assertEqual([e for e in events if e[0] == 'usage'][-1][2]['requests'], 2)
-        self.assertEqual([e for e in events if e[0] == 'usage'][-1][2]['cost'], '0.3')
         self.assertEqual(events.count(('done',)), 1)
-        self.assertEqual(events.count(('retry',)), 4)
         self.assertEqual(load_json(self.config, {}), {'module': {'enable_translate': True}, 'other': 'preserve'})
-
-    def test_usage_snapshots_replace_within_phase_and_sum_only_matching_job_scope(self):
-        from queue_phases import run_phased_jobs
-        events = []
-        def worker(jobs, settings, output, skip, stop, emit, **kw):
-            for index in range(len(jobs)):
-                for count in (1, 3):
-                    for scope in ('OCR', 'translation'):
-                        emit(('usage', index, dict(scope=scope, requests=count + index,
-                                                  cost=None if scope == 'OCR' else '0.25')))
-                    emit(('jev_stats', index, dict(calls=count + index, elapsed_seconds=0.5)))
-        with patch('queue_worker.run_jobs', side_effect=worker):
-            run_phased_jobs(self.jobs, dict(bt_config=str(self.config), bt_workflow='two_pass'),
-                            '', True, threading.Event(), events.append)
-        for index in range(2):
-            for scope in ('OCR', 'translation'):
-                snapshots = [e[2] for e in events if e[:2] == ('usage', index) and e[2]['scope'] == scope]
-                self.assertEqual([s['requests'] for s in snapshots],
-                                 [1 + index, 3 + index, 4 + 2 * index, 6 + 2 * index])
-                self.assertEqual(snapshots[-1]['cost'], None if scope == 'OCR' else '0.50')
-            jev = [e[2] for e in events if e[:2] == ('jev_stats', index)]
-            self.assertEqual(jev[-1], dict(calls=6 + 2 * index, elapsed_seconds=1.0))
 
     def test_restart_validation_and_missing_changed_artifacts(self):
         path = self.jobs[0].path
@@ -367,11 +340,12 @@ class PhaseTests(unittest.TestCase):
         mark_prepared(path, [page])
         self.assertTrue(prepared(Path(str(path)), [page]))
         self.assertFalse(prepared(path, []))
-        for file in (page, path / 'mask/[1].png', path / 'inpainted/[1].png'):
-            old = file.read_bytes()
-            file.write_bytes(old + b'changed')
-            self.assertFalse(prepared(path, [page]))
-            mark_prepared(path, [page])
+        page.write_bytes(page.read_bytes() + b'changed')
+        self.assertFalse(prepared(path, [page]))
+        mark_prepared(path, [page])
+        # Only BT's own output files count; their content is BT's business.
+        (path / 'mask/[1].png').write_bytes(b'changed mask')
+        self.assertTrue(prepared(path, [page]))
         (path / 'inpainted/[1].png').unlink()
         self.assertFalse(prepared(path, [page]))
         events = self.run_mode('translate', Mock(side_effect=AssertionError('must skip')))
@@ -380,7 +354,6 @@ class PhaseTests(unittest.TestCase):
     def test_preprocessing_does_not_export_clean_or_accept_failed_results(self):
         self.jobs = self.jobs[:1]
         path = self.jobs[0].path
-        self.jobs[0].range_export = True
         def execute(*args, **kwargs):
             self.artifacts(path)
         with patch('queue_worker.export_chapter') as export, patch('queue_worker.clear_work_folders') as cleanup:
@@ -396,52 +369,32 @@ class PhaseTests(unittest.TestCase):
         self.assertFalse(prepared(path, [path / '[1].png']))
         self.assertTrue(any(e[:3] == ('status', 0, 'failed') for e in events))
 
-    def test_native_success_required_and_preprocessing_never_renders(self):
-        from bt_run_bridge import install_session
-        class Window:
-            def on_run_imgtrans(self): pass
-            def run_next_dir(self): pass
-            def on_pagtrans_finished(self, index):
-                self.imgtrans_proj.save()
-                self.saveCurrentPage(False, False)
-            def saveCurrentPage(self, *args): raise AssertionError('must not render')
-        request = dict(phase='prepare', token='job', pages=None)
-        install_session(Window, SimpleNamespace(pbar={}), request)
-        window = Window()
-        window.imgtrans_proj = Mock()
-        window.imgtrans_proj.idx2pagename.return_value = '[1].png'
-        window.on_pagtrans_finished(0)
-        window.imgtrans_proj.save.assert_called_once()
-        for native in ('', 'COMIC_SORTING_FINISHED:job:0\n', 'COMIC_SORTING_FINISHED:job:1\n'):
-            session = Mock(fatal=threading.Event())
-            session.open.return_value = Mock(stdout=io.StringIO(native + 'finished translating all dirs\nCOMIC_SORTING_DONE:job\n'))
-            args = ([], self.root, None, threading.Event(), lambda *a: None)
-            if ':1' in native:
-                self.assertIsNone(run_translation(*args, session=session, request=request))
-            else:
-                with self.assertRaises(RuntimeError):
-                    run_translation(*args, session=session, request=request)
+    def test_preprocessing_requires_an_inpainted_image_for_every_page(self):
+        self.jobs = self.jobs[:1]
+        path = self.jobs[0].path
+        (path / '2.png').write_bytes(b'image')
+        def execute(command, *args, **kw):
+            self.artifacts(path)  # Writes only [1].png's inpainted image.
+        events = self.run_mode('prepare', execute)
+        self.assertTrue(any(e[:3] == ('status', 0, 'failed') for e in events))
+        self.assertFalse((path / MARKER).exists())
 
-    def test_blank_pages_ranges_and_interrupted_preprocessing(self):
+    def test_blank_pages_and_interrupted_preprocessing(self):
         path = self.jobs[0].path
         first = path / '[1].png'
         second = path / '2.png'
         second.write_bytes(b'blank')
         self.artifacts(path)
-        project = path / f'imgtrans_{path.name}.json'
-        data = load_json(project, {})
-        data['pages'][second.name] = []
-        save_json(project, data)
         mark_prepared(path, [first])
         self.assertFalse(prepared(path, [first, second]))
-        mark_prepared(path, [second])
+        mark_prepared(path, [first, second])
+        self.assertFalse(prepared(path, [first, second]))  # No inpainted image for the blank page yet.
+        (path / 'inpainted/2.jxl').write_bytes(b'blank')
         self.assertTrue(prepared(path, [first, second]))
-        data['pages'][first.name][0]['text'] = ['changed OCR']
-        save_json(project, data)
-        self.assertFalse(prepared(path, [first]))
         def interrupted(*args, **kw):
             args[3].set()
         self.jobs = self.jobs[:1]
+        (path / MARKER).unlink()
         events = self.run_mode('prepare', interrupted)
         self.assertFalse(prepared(path, [first, second]))
         self.assertTrue(any(e[:3] == ('status', 0, 'cancelled') for e in events))
@@ -449,7 +402,7 @@ class PhaseTests(unittest.TestCase):
     def test_failed_first_pass_never_translates_and_quota_stops(self):
         calls = []
         def execute(command, *args, **kw):
-            phase = kw['request']['phase']
+            phase = phase_of(command)
             calls.append((phase, Path(command[0]).name))
             if phase == 'prepare':
                 raise RuntimeError('Your workspace is out of credits')
@@ -458,28 +411,30 @@ class PhaseTests(unittest.TestCase):
         self.assertFalse(any(e[:2] == ('status', 1) for e in events))
 
     def test_two_pass_real_subprocess_protocol(self):
+        # Mimics BT headless: --exec_dirs for the first folder, then one folder per stdin line until "exit".
         script = '''
 import json, os, sys
 from pathlib import Path
-request = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+config = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+phase = 'translate' if config['module']['enable_translate'] else 'prepare'
+folder = sys.argv[sys.argv.index('--exec_dirs') + 1]
 while True:
-    path = Path(request['path'])
+    path = Path(folder)
     with (path.parent / 'processes.jsonl').open('a') as f:
-        f.write(json.dumps([request['phase'], os.getpid()]) + '\\n')
-    if request['phase'] == 'prepare':
-        (path / ('imgtrans_' + path.name + '.json')).write_text(json.dumps({'pages': {'[1].png': []}}))
+        f.write(json.dumps([phase, os.getpid()]) + '\\n')
+    if phase == 'prepare':
+        (path / 'inpainted').mkdir()
+        (path / 'inpainted/[1].png').write_bytes(b'inpainted')
     else:
         (path / 'result').mkdir()
         (path / 'result/[1].png').write_bytes(b'translated')
-    print('COMIC_SORTING_FINISHED:' + request['token'] + ':1', flush=True)
-    print('finished translating all dirs', flush=True)
-    print('COMIC_SORTING_DONE:' + request['token'], flush=True)
-    line = sys.stdin.readline()
-    if not line or line.strip() == 'exit': break
-    request = json.loads(line)
+    print('Translation: 100%|##########| 1/1 [00:01<00:00, 1.0s/it]', flush=True)
+    print('finished translating all dirs, please enter next dirs', flush=True)
+    folder = sys.stdin.readline().strip()
+    if not folder or folder == 'exit': break
 '''
-        def command(root, config, python, chapter, **kwargs):
-            return [sys.executable, '-u', '-c', script, str(kwargs['page_manifest'])], self.root, None
+        def command(root, config, python, chapter):
+            return [sys.executable, '-u', '-c', script, config, '--exec_dirs', str(chapter)], self.root, None
         events = []
         with patch('queue_worker.translator_command', side_effect=command):
             run_jobs(self.jobs, dict(bt_path='installed', bt_config=str(self.config), bt_workflow='two_pass'),

@@ -51,10 +51,9 @@ class FileImprovementsTests(unittest.TestCase):
         comic_core.save_json(config, {})
         settings = dict(bt_path="unused", bt_config=str(config), bt_export=True, bt_cleanup=True)
         self.assertEqual(comic_core.translation_status(chapter)[0], "部分翻譯")
-        jobs = (Job(chapter, "export"), Job(chapter, "translate"),
-                Job(chapter, "translate", start_page=1, end_page=1))
+        jobs = (Job(chapter, "export"), Job(chapter, "translate"))
         for job in jobs:
-            with self.subTest(action=job.action, start=job.start_page), \
+            with self.subTest(action=job.action), \
                     mock.patch("queue_worker.translator_command", return_value=([], self.root, {})), \
                     mock.patch("queue_worker.run_translation", return_value=None):
                 events = []
@@ -423,8 +422,6 @@ class UIImprovementsTests(unittest.TestCase):
         self.assertEqual(len(comic_core.image_files(self.folder / "Series/Chapter 46-46")), 1)
 
     def test_minimum_window_keeps_actions_visible_in_all_languages(self):
-        from queue_worker import parse_bt_usage
-        from test_bt_usage import usage_line
         self.root.withdraw()
         try:
             for language in LANGUAGES:
@@ -433,11 +430,6 @@ class UIImprovementsTests(unittest.TestCase):
                     window.geometry("820x640")
                     app = comic.FileAggregatorApp(window)
                     app.translation_queue.toggle_progress()
-                    app.translation_queue.toggle_usage()
-                    for scope in ('OCR ', 'translation ', ''):
-                        record = parse_bt_usage(usage_line(scope))
-                        app.translation_queue.usage_records[0, record['scope']] = record
-                    app.translation_queue.show_usage()
                     self.pump(.1)
                     for name in app.translation_queue.bt_bars:
                         app.translation_queue.time_labels[name].set(tr('累計耗時：{0}').format('25:01:01'))
@@ -471,8 +463,7 @@ class UIImprovementsTests(unittest.TestCase):
                                              app.aggregate_window.winfo_rootx() + app.aggregate_window.winfo_width(), str(widget))
                         self.assertLessEqual(widget.winfo_rooty() + widget.winfo_reqheight(),
                                              app.aggregate_window.winfo_rooty() + app.aggregate_window.winfo_height(), str(widget))
-                    for content in (app.translation_queue.bt_bars['OCR'].master,
-                                    app.translation_queue.usage_table.master):
+                    for content in (app.translation_queue.bt_bars['OCR'].master,):
                         popup = content.winfo_toplevel()
                         for widget in content.winfo_children():
                             self.assertTrue(widget.winfo_ismapped(), str(widget))

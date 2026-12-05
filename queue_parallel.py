@@ -4,7 +4,6 @@ import threading
 import time
 
 from queue_phases import run_phased_jobs
-from queue_stats import merge_snapshots
 
 
 def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
@@ -27,7 +26,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             ready[index].set()
     active = {'prepare': False, 'translate': False}
     totals = {'prepare': 0, 'translate': 0}
-    snapshots, timings = {}, {}
+    timings = {}
     paused_at = None
     paused_seconds = 0
 
@@ -98,12 +97,6 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     if old:
                         event = (kind, event[1], min(old[2], event[2]), event[3], old[4] + event[4])
                     timings[event[1]] = event
-                if kind in ('usage', 'jev_stats'):
-                    key = (kind, event[1], event[2].get('scope', ''))
-                    values = snapshots.setdefault(key, {})
-                    values[phase] = event[2]
-                    combined = merge_snapshots(values.values())
-                    event = (kind, event[1], combined)
                 emit(('phase_event', phase, event))
 
         try:

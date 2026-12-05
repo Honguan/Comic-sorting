@@ -13,17 +13,15 @@ LOG_LOCK = (r"[ERROR  ] logger:setup_logging:113 - [WinError 32] "
 
 
 class QueueLogCleanupTests(unittest.TestCase):
-    def session(self, diagnostics, *, finished=True, boundary=True, completed=True, code=0):
+    def session(self, diagnostics, *, finished=True, completed=True, code=0):
         session = mock.Mock(fatal=threading.Event())
 
-        def open_process(command, root, env, request, log_context):
+        def open_process(command, root, env, chapter, log_context):
             lines = list(diagnostics)
+            if not finished:
+                lines.append('Translation: 50%|#####     | 1/2')
             if completed:
-                lines.append('finished translating all dirs')
-            if request is not None:
-                lines.append(f"COMIC_SORTING_FINISHED:{request['token']}:{int(finished)}")
-                if boundary:
-                    lines.append('COMIC_SORTING_DONE:' + request['token'])
+                lines.append('finished translating all dirs, please enter next dirs')
             process = mock.Mock(stdout=io.StringIO('\n'.join(lines)), wait=mock.Mock(return_value=code))
             return process
 
@@ -32,8 +30,7 @@ class QueueLogCleanupTests(unittest.TestCase):
 
     def translate(self, diagnostics, **options):
         return run_translation([], Path('.'), None, threading.Event(), lambda *values: None,
-                               session=self.session(diagnostics, **options),
-                               request=dict(token='job', phase='prepare'))
+                               session=self.session(diagnostics, **options), chapter=Path('.'))
 
     def test_locked_old_log_is_not_a_completion_anomaly(self):
         for line in (LOG_LOCK, '\x1b[31m' + LOG_LOCK + '\x1b[0m',
@@ -56,11 +53,12 @@ class QueueLogCleanupTests(unittest.TestCase):
                 self.assertIn(line, diagnostic)
 
     def test_log_cleanup_does_not_override_completion_guards(self):
-        for options in (dict(finished=False), dict(boundary=False), dict(completed=False)):
+        for options in (dict(finished=False), dict(completed=False)):
             with self.subTest(options=options), self.assertRaises(RuntimeError):
                 self.translate([LOG_LOCK], **options)
-        diagnostic = run_translation([], Path('.'), None, threading.Event(), lambda *values: None,
-                                     session=self.session([LOG_LOCK, 'Translation: 100%'], code=5))
+        # A process this call owns is read to its exit, so a bad exit code is reported.
+        with mock.patch('queue_worker.TranslationSession', return_value=self.session([LOG_LOCK, 'Translation: 100%'], code=5)):
+            diagnostic = run_translation([], Path('.'), None, threading.Event(), lambda *values: None)
         self.assertIsInstance(diagnostic, str)
         self.assertIn('exit=5', diagnostic)
 
@@ -69,6 +67,8 @@ class QueueLogCleanupTests(unittest.TestCase):
             chapter = Path(temporary).resolve() / 'chapter'
             chapter.mkdir()
             (chapter / 'page.png').write_bytes(b'source')
+            (chapter / 'inpainted').mkdir()
+            (chapter / 'inpainted' / 'page.png').write_bytes(b'inpainted')
             config = chapter.parent / 'config.json'
             config.write_text('{}', encoding='utf-8')
             settings = dict(bt_path='installed', bt_config=str(config), bt_phase='prepare')
@@ -78,7 +78,7 @@ class QueueLogCleanupTests(unittest.TestCase):
                 with self.subTest(line=line), \
                         mock.patch('queue_worker.TranslationSession', return_value=self.session([line])), \
                         mock.patch('queue_worker.translator_command', return_value=([], chapter.parent, None)), \
-                        mock.patch('queue_phases.prepared', return_value=True), \
+\
                         mock.patch('queue_phases.mark_prepared') as mark:
                     run_jobs([Job(chapter, 'translate')], settings, '', True,
                              threading.Event(), events.append)

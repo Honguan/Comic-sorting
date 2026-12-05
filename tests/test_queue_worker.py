@@ -13,41 +13,6 @@ from queue_phases import TRANSLATED
 
 
 class QueueWorkerTests(unittest.TestCase):
-    def test_native_completion_overrides_stale_progress_for_matching_job_only(self):
-        import io
-        from contextlib import redirect_stdout
-        from types import SimpleNamespace
-        from bt_run_bridge import install_session
-        for finished in (True, False):
-            for matching in (True, False):
-                with self.subTest(finished=finished, matching=matching):
-                    class Window:
-                        def on_run_imgtrans(self): pass
-                        def run_next_dir(self): pass
-                    request = dict(token='job', pages=None)
-                    install_session(Window, SimpleNamespace(pbar={}), request)
-                    window = Window()
-                    window.exec_dirs = []
-                    window.imsave_thread = SimpleNamespace(isRunning=lambda: False)
-                    window.module_manager = SimpleNamespace(proj_finished=lambda: finished)
-                    window.app = mock.Mock()
-                    output = io.StringIO()
-                    with redirect_stdout(output), mock.patch('sys.stdin', io.StringIO('exit\n')):
-                        window.run_next_dir()
-                    progress = '94%| | 16/17' if finished else '100%| | 17/17'
-                    transcript = 'Translation: ' + progress + '\n' + output.getvalue()
-                    if not matching:
-                        transcript = transcript.replace('FINISHED:job:', 'FINISHED:previous:')
-                    process = mock.Mock(stdout=io.StringIO(transcript))
-                    session = mock.Mock(fatal=threading.Event())
-                    session.open.return_value = process
-                    args = ([], self.root, None, threading.Event(), lambda *values: None)
-                    if (finished and matching) or (not finished and not matching):
-                        self.assertIsNone(run_translation(*args, session=session, request=request))
-                    else:
-                        with self.assertRaises(RuntimeError):
-                            run_translation(*args, session=session, request=request)
-
     def test_stale_progress_uses_completion_and_still_checks_results(self):
         script = "print('Text Detection: 94%| | 17/18'); print('Translation: 100%| | 18/18'); print('finished translating all dirs')"
         config = self.root / 'config.json'
@@ -352,22 +317,6 @@ class QueueWorkerTests(unittest.TestCase):
         self.assertNotIn("\x1b", detail)
         self.assertEqual(detail.splitlines()[1:],
                          ["ERROR"] + [f"line{i}" for i in range(6, 25)] + ["finished translating all dirs"])
-
-    def test_retry_notifications_count_recovery_once_and_not_usage_or_exhaustion(self):
-        lines = [
-            '[WARNING] llm_chat:request_chat_completion:366 - Codex retryable failure: timeout. Attempt 1/3',
-            '[ERROR] trans_llm:_translate:1253 - Failed to parse matching translation count for prompt:',
-            '[WARNING] trans_llm:_translate:1260 - LLM translation failed due to count mismatch. Attempt: 1',
-            '[INFO] trans_llm:_translate:1334 - Codex timeout rescue: page=1.jpg, Jev checks=1; retrying translation once.',
-            '[INFO] trans_llm:_log_token_usage:1160 - LLM token usage: page=1.jpg, attempt=2',
-            '[ERROR] llm_chat:request_chat_completion:360 - Codex retry budget exhausted after 3 attempts',
-        ]
-        retry = mock.Mock()
-        script = f"lines = {lines!r}; [print(line) for line in lines]; input()"
-        with self.assertRaises(RuntimeError):
-            run_translation([sys.executable, '-u', '-c', script], self.root, None,
-                            threading.Event(), lambda *args: None, retry=retry)
-        self.assertEqual(retry.call_count, 3)
 
     def test_recovered_llm_parse_error_does_not_fail_completed_translation(self):
         lines = [

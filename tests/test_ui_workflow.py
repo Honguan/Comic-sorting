@@ -18,133 +18,6 @@ def detail_values(window):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_model_shares_and_averages_use_scope_and_complete_data(self):
-        import json
-        from queue_history import fill_model_usage
-
-        def record(model, requests, tokens, cost, missing=0, unpriced=0):
-            return dict(model=model, requests=requests, total_tokens=tokens, cost=cost,
-                        missing_usage_requests=missing, unpriced_requests=unpriced)
-
-        q = self.app.translation_queue
-        q.stats_button.invoke()
-        table = q.model_usage_table
-        q.model_window.update_idletasks()
-        self.assertLessEqual(sum(table.column(key, 'width') for key in table['displaycolumns']) + 2,
-                             table.winfo_width())
-
-        a = record('a', 2, 300, '0.0000001')
-        b = record('b', 1, 900, '0.0000002')
-        unknown = dict(record('x', 1, 0, None, missing=1, unpriced=1), models=['x', 'y'])
-        fill_model_usage(table, {'OCR': [a], 'translation': [a, b, unknown], 'total': [a, b, unknown]})
-        self.assertEqual(table.set(json.dumps(['OCR', 'a']), 'token_share'), '100.00%')
-        for scope in ('translation', 'total'):
-            row = json.dumps([scope, 'a'])
-            self.assertEqual(table.set(row, 'token_share'), '25.00%')
-            self.assertEqual(table.set(row, 'request_share'), '50.00%')
-            self.assertEqual(table.set(row, 'cost_share'), '33.33%')
-            self.assertEqual(table.set(row, 'avg_tokens'), '150.00')
-            self.assertEqual(table.set(row, 'avg_cost'), 'US$0.000001')
-            other = json.dumps([scope, 'b'])
-            self.assertEqual(table.set(other, 'cost_share'), '66.67%')
-            self.assertEqual(table.set(other, 'cost'), table.set(row, 'cost'))
-            unallocated = json.dumps([scope, ''])
-            self.assertEqual(table.set(unallocated, 'request_share'), '25.00%')
-            for column in ('cost_share', 'avg_tokens', 'avg_cost'):
-                self.assertEqual(table.set(unallocated, column), '—')
-        self.assertEqual(a['cost'], '0.0000001')
-
-        fill_model_usage(table, {'translation': [record('a', 2, 300, '1'),
-                                                record('a', 1, 0, None, missing=1, unpriced=1),
-                                                record('b', 1, 100, '2')]})
-        row = json.dumps(['translation', 'a'])
-        self.assertEqual(table.set(row, 'avg_tokens'), '150.00')
-        self.assertEqual(table.set(row, 'avg_cost'), '—')
-        self.assertEqual(table.set(row, 'cost_share'), '33.33%')
-        self.assertEqual(table.set(row, 'pricing'), '僅含已知金額')
-
-        fill_model_usage(table, {'translation': [dict(record('a', 2, 300, '1'), cost_incomplete=True)]})
-        self.assertEqual(table.set(row, 'avg_cost'), '—')
-
-
-        fill_model_usage(table, {'total': [record('free', 2, 0, '0'), record('empty', 0, 0, '0')]})
-        free, empty = json.dumps(['total', 'free']), json.dumps(['total', 'empty'])
-        self.assertEqual(table.set(free, 'request_share'), '100.00%')
-        self.assertEqual(table.set(free, 'avg_tokens'), '0.00')
-        self.assertEqual(table.set(free, 'avg_cost'), 'US$0.000000')
-        for column in ('token_share', 'cost_share'):
-            self.assertEqual(table.set(free, column), '—')
-        for column in ('avg_tokens', 'avg_cost'):
-            self.assertEqual(table.set(empty, column), '—')
-        fill_model_usage(table, {})
-        self.assertEqual(table.get_children(), ())
-
-
-    def test_model_statistics_live_and_history_remain_clear_and_exact(self):
-        import json
-        from queue_worker import parse_bt_request_usage
-        from queue_stats import merge_snapshots
-        from queue_history import save_run
-        from model_pricing import get_price
-        q = self.app.translation_queue
-        ocr = parse_bt_request_usage('[INFO] ocr_llm:run:1 - LLM token usage: prompt=100, completion=20, total=120, cache_hit=80', 'gpt-4o-mini')
-        translation = parse_bt_request_usage('[INFO] trans_llm:run:1 - LLM token usage: prompt=100, completion=20, total=120',
-                                             'private-model', get_price('private-model', {'private-model': ['2', '2', '2', '10']}))
-        q.usage_records[0, 'OCR'] = ocr
-        q.usage_records[0, 'translation'] = translation
-        q.usage_records[0, 'total'] = dict(merge_snapshots((ocr, translation)), scope='total')
-        q.stats_button.invoke()
-        table = q.model_usage_table
-        ocr_row = json.dumps(['OCR', 'gpt-4o-mini'])
-        translation_row = json.dumps(['translation', 'private-model'])
-        self.assertEqual(table.set(ocr_row, 'prompt'), '100')
-        self.assertEqual(table.set(ocr_row, 'cache_hit'), '80')
-        self.assertEqual(table.set(ocr_row, 'cost'), 'US$0.000021')
-        self.assertEqual(len(table.get_children()), 4)
-        translation = merge_snapshots((translation, translation))
-        q.usage_records[0, 'translation'] = translation
-        q.usage_records[0, 'total'] = dict(merge_snapshots((ocr, translation)), scope='total')
-        q.show_usage()
-        self.assertEqual(table.set(translation_row, 'requests'), '2')
-        self.assertEqual(table.set(translation_row, 'cost'), 'US$0.000800')
-        with mock.patch.object(table, 'item', wraps=table.item) as update:
-            q.show_usage()
-        self.assertFalse(any('values' in call.kwargs for call in update.call_args_list))
-        usage = {scope: dict(value, cost=str(value['cost']) if value['cost'] is not None else None)
-                 for (_index, scope), value in q.usage_records.items()}
-        record = dict(id='model-statistics', started_at='2026-10-01T12:00:00', status='done', elapsed_seconds=10,
-                      jobs=[dict(path=str(self.folder), action='translate', status='done', usage=usage, stage_seconds={})])
-        save_run(self.app.history_path, record)
-        q.open_history()
-        window = q.history_window
-        self.assertEqual(window.total_details.winfo_manager(), '')
-        window.toggle_totals()
-        self.assertEqual(window.total_details.winfo_manager(), 'pack')
-        window.toggle_totals()
-        self.assertEqual(window.total_details.winfo_manager(), '')
-        window.tree.selection_set('model-statistics')
-        window.show_details()
-        history_table = window.detail_tables['models']
-        self.assertEqual(history_table.set(translation_row, 'cost'), table.set(translation_row, 'cost'))
-        self.assertEqual(history_table.set(ocr_row, 'cache_hit'), '80')
-        for column, expected in (('token_share', '100.00%'), ('request_share', '100.00%'),
-                                 ('cost_share', '100.00%'), ('avg_tokens', '120.00'), ('avg_cost', 'US$0.000400')):
-            self.assertEqual(table.set(translation_row, column), expected)
-            self.assertEqual(history_table.set(translation_row, column), expected)
-
-        legacy = dict(model='a', models=['a', 'b'], requests=2, total_tokens=240, cost='0.004',
-                      missing_usage_requests=0, unpriced_requests=0)
-        record['jobs'][0]['usage']['total'] = legacy
-        save_run(self.app.history_path, record)
-        window.refresh()
-        window.tree.selection_set('model-statistics')
-        window.show_details()
-        unknown = json.dumps(['total', ''])
-        self.assertEqual(history_table.set(unknown, 'model'), '模型未分項')
-        self.assertEqual(history_table.set(unknown, 'prompt'), '—')
-        self.assertEqual(history_table.set(unknown, 'cost'), 'US$0.004000')
-
-
     def test_status_batch_updates_controls_and_counts_once(self):
         q = self.app.translation_queue
         q.jobs = [Job(self.folder / f'Chapter {i}', 'translate') for i in range(3)]
@@ -152,14 +25,12 @@ class WorkflowTests(unittest.TestCase):
         q.render()
         for index in range(3):
             q.events.put(('status', index, 'failed', 'synthetic failure'))
-            q.events.put(('retry',))
         with mock.patch.object(q, 'update_controls', wraps=q.update_controls) as controls, \
                 mock.patch.object(q, 'update_summary', wraps=q.update_summary) as summary:
             q.poll()
         self.assertEqual(controls.call_count, 1)
         self.assertEqual(summary.call_count, 1)
         self.assertIn('失敗 3', q.summary.get())
-        self.assertIn('本次重試 3', q.summary.get())
 
     def test_export_state_error_does_not_count_as_a_failed_chapter(self):
         chapters = [self.folder / 'Chapter 1', self.folder / 'Chapter 2']
@@ -174,20 +45,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIsNone(done[4])
         cleanup.assert_not_called()
 
-    def test_statistics_render_once_after_event_batch(self):
-        q = self.app.translation_queue
-        usage = dict(scope='total', requests=1, total_tokens=10, cost=None,
-                     missing_usage_requests=0, unpriced_requests=1)
-        q.events.put(('usage', 0, usage))
-        q.events.put(('usage', 0, dict(usage, requests=2, total_tokens=20)))
-        q.events.put(('jev_stats', 0, dict(calls=1, elapsed_seconds=2)))
-        with mock.patch.object(q, 'show_usage', wraps=q.show_usage) as show:
-            q.poll()
-        show.assert_called_once()
-        self.assertIn('20 tokens', q.usage_labels['total'].get())
-        self.assertEqual(q.jev_elapsed_label.get(), '00:00:02')
-
-    def test_settings_offer_native_interface_and_keep_jev_controls(self):
+    def test_settings_offer_native_interface(self):
         from tkinter import ttk
         q = self.app.translation_queue
         widgets, labels = [self.app.settings_tab, self.app.queue_tab], []
@@ -199,9 +57,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('編輯設定檔', labels)
         self.assertIn('開啟原生設定介面', labels)
         self.assertIn('開啟紀錄資料夾', labels)
-        self.assertEqual(q.view_menu.entrycget(1, 'label'), 'Jev 統計')
-        q.view_menu.invoke(1)
-        self.assertTrue(q.jev_window.winfo_exists())
         command = ['python.exe', '-u', '-m', 'ballontranslator', '--config', 'native.json']
         with mock.patch.object(q, 'command', return_value=(command, self.folder, {})), \
                 mock.patch('translation_queue.subprocess.Popen') as launch:
@@ -232,38 +87,35 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('Manga/Chapter 2', q.label.get())
         self.assertEqual(q.tree.set(str(id(q.jobs[1])), 'status'), '前處理中')
 
-    def test_failure_and_retry_summary_updates_from_events(self):
+    def test_failure_summary_updates_from_events(self):
         q = self.app.translation_queue
         q.jobs = [Job(self.folder / 'Chapter 1', 'translate'),
                   Job(self.folder / 'Chapter 2', 'translate', 'blocked')]
         q.active_jobs = tuple(q.jobs)
         q.render()
-        q.events.put(('retry',))
-        q.events.put(('retry',))
         q.events.put(('status', 0, 'failed', 'timeout'))
         q.poll()
-        self.assertIn('失敗 1｜本次重試 2', q.summary.get())
+        self.assertIn('｜失敗 1', q.summary.get())
         q.events.put(('status', 0, 'prepared', ''))
         q.poll()
-        self.assertIn('失敗 0｜本次重試 2', q.summary.get())
+        self.assertNotIn('失敗', q.summary.get())
 
-    def test_retry_restores_valid_preprocessing_for_selected_page_range(self):
-        from comic_core import save_json, load_json
+    def test_retry_restores_valid_preprocessing(self):
+        from comic_core import load_json
         from queue_phases import mark_prepared
         q = self.app.translation_queue
         path = self.folder / 'Prepared/Chapter 1'
         path.mkdir(parents=True)
+        (path / 'inpainted').mkdir()
         for name in ('1.png', '2.png'):
             (path / name).write_bytes(b'source')
-        save_json(path / 'imgtrans_Chapter 1.json', {'pages': {'1.png': [], '2.png': []}})
-        mark_prepared(path, [path / '1.png'])
-        q.jobs = [Job(path, 'translate', 'failed', 'timeout', start_page=1, end_page=1),
-                  Job(path, 'translate', 'failed', 'timeout'),
-                  Job(path, 'cleanup', 'failed', 'error'),
-                  Job(path, 'translate', 'failed', 'range', start_page=3)]
+            (path / 'inpainted' / name).write_bytes(b'inpainted')
+        mark_prepared(path, [path / '1.png', path / '2.png'])
+        q.jobs = [Job(path, 'translate', 'failed', 'timeout'),
+                  Job(path, 'cleanup', 'failed', 'error')]
         q.render()
         q.retry()
-        self.assertEqual([j.status for j in q.jobs], ['prepared', 'pending', 'pending', 'pending'])
+        self.assertEqual([j.status for j in q.jobs], ['prepared', 'pending'])
         self.assertTrue(all(j.error == '' for j in q.jobs))
         self.assertEqual(load_json(self.settings, {})['bt_jobs'][0]['status'], 'prepared')
         self.assertEqual(q.tree.set(str(id(q.jobs[0])), 'status'), '待翻譯')
@@ -312,46 +164,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(str(q.workflow_choice['state']), 'disabled')
         self.assertTrue(all(q.workflow_menu.entrycget(i, 'state') == 'disabled' for i in range(len(MODES))))
         q.running = False
-
-    def test_jev_current_and_history_statistics_preserve_totals(self):
-        from queue_history import HistoryWindow, history_totals
-        from translation_queue import ACTIONS, STATUSES
-        q = self.app.translation_queue
-        stats = dict(calls=2, changed_calls=1, cleared_blocks=1, trimmed_blocks=2,
-                     kept_blocks=3, removed_characters=9, elapsed_seconds=12.5,
-                     cost_nano_usd=187950, estimated_cost_requests=4, unpriced_requests=0)
-        usage = dict(requests=4, total_tokens=1500, missing_usage_requests=0, unpriced_requests=4, cost=None)
-        q.jev_records[0] = stats
-        q.usage_records[0, 'Jev'] = usage
-        q.usage_records[0, 'total'] = usage
-        q.show_usage()
-        self.assertEqual(q.jev_elapsed_label.get(), '00:00:12')
-        self.assertEqual(q.usage_table.item('Jev', 'values')[1], '1.50K')
-        q.open_jev_stats()
-        self.assertEqual(len(q.jev_table.get_children()), 13)
-        self.assertEqual(q.jev_table.item(q.jev_table.get_children()[-1], 'values')[1], '00:00:12')
-        q.jev_window.destroy()
-        record = dict(id='jev', started_at='2026-09-24', status='cancelled', elapsed_seconds=20,
-                      jobs=[dict(path='Chapter', action='translate', status='failed', error='',
-                                 jev_stats=stats, usage={'Jev': usage, 'total': usage})])
-        q.active_jobs = [Job(Path('Chapter'), 'translate', 'failed')]
-        q.history_run = record
-        self.assertTrue(q.save_history())
-        totals = history_totals(self.app.history_path)
-        self.assertEqual(totals['elapsed_seconds'], 20)
-        self.assertEqual(totals['jev_stats']['elapsed_seconds'], 12.5)
-        self.assertEqual(totals['usage_records']['total'], [usage])
-        window = HistoryWindow(self.root, self.app.history_path, ACTIONS, STATUSES)
-        self.assertEqual(window.totals.item('Jev', 'values')[1], '1.50K')
-        self.assertIn('00:00:12', detail_values(window))
-        with mock.patch('queue_history.history_totals', return_value=totals) as scan:
-            window.change_page(1)
-            window.change_page(-1)
-            scan.assert_not_called()
-            window.refresh()
-            scan.assert_called_once()
-        self.assertIn('US$0.000187950', detail_values(window))
-        window.destroy()
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -553,7 +365,7 @@ class WorkflowTests(unittest.TestCase):
         (path / '3.png').touch()
         q.add_paths([path], 'translate')
         self.wait_counts(q)
-        self.assertEqual(q.count_cache[path, 1, None], 3)
+        self.assertEqual(q.count_cache[path], 3)
         self.app.apply_scan_data(*self.app.scan_data)
         self.assertEqual(self.app.chapter_page_counts[path], 2)
 
@@ -565,27 +377,24 @@ class WorkflowTests(unittest.TestCase):
         base = path.parent.parent
         self.app.apply_scan_data(base, self.app.scan_folder_data(base))
         self.assertEqual(self.app.chapter_page_counts[path], 3)
-        q.jobs = [Job(path, 'translate'), Job(path, 'translate', start_page=2, end_page=3)]
+        q.jobs = [Job(path, 'translate')]
         with mock.patch('translation_queue.image_count', side_effect=AssertionError('index must avoid disk reads')):
             q.render(refresh_counts=True)
             self.wait_counts(q)
-            self.assertEqual(q.count_cache[path, 1, None], 3)
-            self.assertEqual(q.count_cache[path, 2, 3], 2)
+            self.assertEqual(q.count_cache[path], 3)
         (path / '3.webp').unlink()
         self.app.scan_events.put(('progress', 128))
         self.app.scan_events.put(('progress', 256))
         self.app.scan_events.put(('done', base, self.app.scan_folder_data(base)))
         self.app.poll_scan_events()
         self.wait_counts(q)
-        self.assertEqual(q.count_cache[path, 1, None], 2)
-        self.assertIsNone(q.count_cache[path, 2, 3])
+        self.assertEqual(q.count_cache[path], 2)
         (path / '3.webp').touch()
-        q.jobs[1].status = 'failed'
-        q.tree.selection_set(str(id(q.jobs[1])))
+        q.jobs[0].status = 'failed'
+        q.tree.selection_set(str(id(q.jobs[0])))
         q.retry()
         self.wait_counts(q)
-        self.assertEqual(q.count_cache[path, 1, None], 3)
-        self.assertEqual(q.count_cache[path, 2, 3], 2)
+        self.assertEqual(q.count_cache[path], 3)
 
     def test_readding_scanned_chapter_refreshes_its_page_index(self):
         q = self.app.translation_queue
@@ -595,11 +404,11 @@ class WorkflowTests(unittest.TestCase):
         self.app.apply_scan_data(base, self.app.scan_folder_data(base))
         q.add_paths([path], 'translate')
         self.wait_counts(q)
-        self.assertEqual(q.count_cache[path, 1, None], 1)
+        self.assertEqual(q.count_cache[path], 1)
         (path / '2.png').touch()
         q.add_paths([path], 'translate')
         self.wait_counts(q)
-        self.assertEqual(q.count_cache[path, 1, None], 2)
+        self.assertEqual(q.count_cache[path], 2)
 
     def chapter(self, name):
         path = self.folder / "Comics" / "Series" / name
@@ -645,28 +454,28 @@ class WorkflowTests(unittest.TestCase):
         q.move(1, to_edge=True)
         self.assertEqual(q.jobs, [other] + before)
 
-    def test_queue_group_chapter_and_page_totals_include_completed_and_ranges(self):
+    def test_queue_group_chapter_and_page_totals_include_completed(self):
         q = self.app.translation_queue
         first, second = self.chapter('Chapter 1'), self.chapter('Chapter 2-3')
         for path in (first, second):
             for number in range(1, 4):
                 (path / f'{number}.png').touch()
         q.jobs = [Job(first, 'translate', 'done'), Job(first, 'export'),
-                  Job(second, 'translate', start_page=2, end_page=3)]
+                  Job(second, 'translate')]
         q.render()
         self.wait_counts(q)
         series = 'series:' + str(first.parent)
         root = 'path:' + str(first.parent.parent)
         for group in (series, root):
             self.assertEqual(q.tree.set(group, 'kind'), '1 單一｜1 整合')
-            self.assertEqual(q.tree.set(group, 'pages'), '5 頁')
+            self.assertEqual(q.tree.set(group, 'pages'), '6 頁')
         self.assertEqual(q.tree.set(str(id(q.jobs[0])), 'pages'), '3 頁')
-        self.assertEqual(q.tree.set(str(id(q.jobs[2])), 'pages'), '2 頁（第 2–3 頁）')
+        self.assertEqual(q.tree.set(str(id(q.jobs[2])), 'pages'), '3 頁')
         q.search.set('Chapter 2')
         q.apply_queue_filter()
         self.assertEqual(q.tree.set(series, 'kind'), '0 單一｜1 整合')
-        self.assertEqual(q.tree.set(series, 'pages'), '2 頁')
-        q.count_cache[(second, 2, 3)] = None
+        self.assertEqual(q.tree.set(series, 'pages'), '3 頁')
+        q.count_cache[second] = None
         q.update_group_counts()
         self.assertIn('無法計數', q.tree.set(series, 'pages'))
 
@@ -1060,7 +869,7 @@ class WorkflowTests(unittest.TestCase):
         with mock.patch('translation_queue.messagebox.showerror') as error:
             self.assertFalse(q.validate())
         self.assertIn('Komga', error.call_args.args[1])
-        for button, window_name in ((q.history_button, 'history_window'), (q.stats_button, 'model_window')):
+        for button, window_name in ((q.history_button, 'history_window'),):
             button.invoke()
             window = getattr(q, window_name)
             window.withdraw()
@@ -1221,16 +1030,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(q.tree.selection(), ())
         self.assertEqual(len(q.jobs), 2)
 
-    def test_live_usage_is_shown_in_separate_columns(self):
-        q = self.app.translation_queue
-        self.assertEqual(q.usage_table.set('total', 'tokens'), '尚未回報')
-        q.usage_records[0, 'total'] = dict(total_tokens=12345, cost='0.125', requests=4, unpriced_requests=1, missing_usage_requests=1)
-        q.show_usage()
-        self.assertEqual(q.usage_table.item('total', 'values'), ('合計', '12.35K', 'US$0.13', '4', '僅含已知金額', '用量不完整'))
-        q.show_usage()
-        self.assertEqual(len(q.usage_table.get_children()), 3)
-        self.assertEqual(q.elapsed_label.get(), '00:00:00')
-
     def test_manga_columns_fit_and_selection_shows_complete_details(self):
         from types import SimpleNamespace
         chapter = self.chapter("Chapter 1-50")
@@ -1259,11 +1058,10 @@ class WorkflowTests(unittest.TestCase):
         q = self.app.translation_queue
         q.jobs = [Job(self.chapter(f'Chapter {i}'), 'translate', status=status)
                   for i, status in enumerate(('pending', 'prepared', 'done', 'blocked'), 1)]
-        q.retry_count = 7
         pending = q.jobs[:2]
         for job in pending:
             q.pending_file_counts[str(id(job))] = None
-            q.count_cache[job.path, job.start_page, job.end_page] = None
+            q.count_cache[job.path] = None
         q.update_summary()
         self.assertEqual(q.summary_preview.get().splitlines()[0], '待執行 2 · 完成 1 · 需處理 1')
         self.assertIn('頁數尚未確認', q.summary_preview.get())
@@ -1271,21 +1069,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('頁數尚未確認', q.summary.get())
         self.assertNotIn('待翻譯 0 頁', q.summary.get())
         self.assertIn('尚未確認', q.selection_page_count(pending))
-        self.assertIn('本次重試 7', q.summary.get())
         for job in pending:
             q.pending_file_counts[str(id(job))] = 0
-            q.count_cache[job.path, job.start_page, job.end_page] = 0
+            q.count_cache[job.path] = 0
         q.update_summary()
         self.assertIn('待翻譯 0 頁', q.summary_preview.get())
         self.assertEqual(q.selection_page_count(pending), '0 頁')
         for job, count in zip(pending, (3, 4)):
             q.pending_file_counts[str(id(job))] = count
-            q.count_cache[job.path, job.start_page, job.end_page] = count
+            q.count_cache[job.path] = count
         q.update_summary()
         self.assertIn('待翻譯 7 頁', q.summary_preview.get())
         with mock.patch('translation_queue.messagebox.showinfo') as info:
-            q.view_menu.invoke(2)
-        self.assertIn('本次重試 7', info.call_args.args[1])
+            q.view_menu.invoke(0)
+        self.assertIn('待翻譯 7 頁', info.call_args.args[1])
         self.assertNotIn('｜', info.call_args.args[1])
         for job in pending:
             job.status = 'done'
@@ -1627,15 +1424,13 @@ class WorkflowTests(unittest.TestCase):
         folder = history.tree.get_children(history.tree.get_children()[0])[0]
         self.assertIn('滿載', history.tree.set(folder, 'error_reason'))
 
-    def test_ntfy_queue_events_include_final_usage_and_deduplicate(self):
+    def test_ntfy_queue_events_report_results_and_deduplicate(self):
         q = self.app.translation_queue
         q.add_paths([self.chapter('Chapter 1'), self.chapter('Chapter 2')], 'translate')
         with mock.patch.object(q, 'validate', return_value=True), mock.patch('translation_queue.threading.Thread'):
             q.start()
-        usage = dict(scope='total', total_tokens=1500, cost='0.011', requests=1, unpriced_requests=0, missing_usage_requests=0)
         with mock.patch.object(q.notifications, 'send') as send:
             for index, status, error in ((0, 'failed', 'Selected model is at capacity'), (1, 'done', '')):
-                q.events.put(('usage', index, usage))
                 q.events.put(('status', index, status, error))
                 q.events.put(('job_time', index, '2026-09-15T01:00:00+08:00', '2026-09-15T01:00:15+08:00', 15))
                 q.events.put(('job_time', index, '2026-09-15T01:00:00+08:00', '2026-09-15T01:00:15+08:00', 15))
@@ -1649,11 +1444,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn('LLM_CAPACITY', failure[2])
             self.assertIn('Series / Chapter 1', failure[2])
             self.assertNotIn(str(self.folder), failure[2])
-            self.assertIn('1.50K', failure[2])
-            self.assertIn('US$0.02', failure[2])
             self.assertIn('完成 1｜異常 0｜失敗 1', total[2])
-            self.assertIn('3.00K', total[2])
-            self.assertIn('US$0.03', total[2])
             self.assertIn('00:00:30', total[2])
             self.assertFalse(q.running)
             self.assertFalse(q.stop.is_set())
@@ -2157,64 +1948,6 @@ class WorkflowTests(unittest.TestCase):
         q.running = False
         self.app.set_manga_busy(False)
 
-    def test_page_range_edits_only_one_job_and_survives_restart(self):
-        from comic_core import load_json
-        from ui_language import tr
-        first, second = self.chapter("Chapter 1"), self.chapter("Chapter 2")
-        for chapter in (first, second):
-            for index in range(1, 6):
-                (chapter / f"{index}.png").touch()
-        q = self.app.translation_queue
-        q.add_paths([first, second], "translate")
-        self.wait_counts(q)
-        self.assertIn("待翻譯 10 頁", q.summary.get())
-        q.jobs[0].status = "done"
-        q.tree.selection_set(str(id(q.jobs[0])))
-        dialog = q.edit_page_range()
-        box = dialog.winfo_children()[0]
-        first_input, last_input = (box.grid_slaves(row=row, column=1)[0] for row in (2, 3))
-        self.assertEqual((first_input.get(), last_input.get()), ("1", ""))
-        export_check = box.grid_slaves(row=4)[0]
-        self.assertFalse(export_check.instate(["selected"]))
-        self.assertTrue(export_check.instate(["disabled"]))
-        first_input.set("2")
-        last_input.set("4")
-        self.assertFalse(export_check.instate(["disabled"]))
-        export_check.invoke()
-        buttons = box.grid_slaves(row=6)[0].winfo_children()
-        next(b for b in buttons if b["text"] == tr("套用")).invoke()
-        self.assertEqual((q.jobs[0].start_page, q.jobs[0].end_page, q.jobs[0].status), (2, 4, "pending"))
-        self.assertEqual((q.jobs[1].start_page, q.jobs[1].end_page), (1, None))
-        self.wait_counts(q)
-        self.assertIn("待翻譯 8 頁", q.summary.get())
-        self.assertEqual([j.range_export for j in q.jobs], [True, False])
-        self.assertIn("2", q.tree.set(str(id(q.jobs[0])), "pages"))
-        self.assertEqual(load_json(self.settings, {})["bt_jobs"][0]["end_page"], 4)
-        another = tk.Toplevel(self.root)
-        restored = comic.FileAggregatorApp(another).translation_queue
-        self.wait_counts(restored)
-        self.assertIn("待翻譯 8 頁", restored.summary.get())
-        self.assertEqual([(j.start_page, j.end_page) for j in restored.jobs], [(2, 4), (1, None)])
-        self.assertEqual([j.range_export for j in restored.jobs], [True, False])
-        another.destroy()
-        q.jobs[0].status = "done"
-        dialog = q.edit_page_range()
-        box = dialog.winfo_children()[0]
-        self.assertTrue(box.grid_slaves(row=4)[0].instate(["selected"]))
-        box.grid_slaves(row=4)[0].invoke()
-        buttons = box.grid_slaves(row=6)[0].winfo_children()
-        next(b for b in buttons if b["text"] == tr("套用")).invoke()
-        self.assertFalse(q.jobs[0].range_export)
-        self.assertEqual(q.jobs[0].status, "pending")
-        dialog = q.edit_page_range()
-        buttons = dialog.winfo_children()[0].grid_slaves(row=6)[0].winfo_children()
-        next(b for b in buttons if b["text"] == tr("全部頁面")).invoke()
-        next(b for b in buttons if b["text"] == tr("套用")).invoke()
-        self.assertEqual((q.jobs[0].start_page, q.jobs[0].end_page), (1, None))
-        self.assertFalse(q.jobs[0].range_export)
-        self.wait_counts(q)
-        self.assertIn("待翻譯 10 頁", q.summary.get())
-
     def test_pending_file_total_tracks_jobs_retries_removal_and_rescan(self):
         first, second = self.chapter("Chapter 1"), self.chapter("Chapter 2")
         for chapter, names in ((first, ("1.png", "2.JPG", "3.webp")), (second, ("1.png", "2.jpeg"))):
@@ -2255,63 +1988,6 @@ class WorkflowTests(unittest.TestCase):
         self.app.poll_scan_events()
         self.wait_counts(q)
         self.assertIn("待翻譯 4 頁（1 項無法計數）", q.summary.get())
-
-    def test_range_export_controls_output_validation_and_legacy_jobs_default_off(self):
-        from comic_core import save_json
-        chapter = self.chapter("Chapter 1")
-        (chapter / "1.png").touch()
-        save_json(self.settings, {"bt_export": True, "bt_jobs": [dict(
-            path=str(chapter), action="translate", start_page=1, end_page=1)]})
-        another = tk.Toplevel(self.root)
-        q = comic.FileAggregatorApp(another).translation_queue
-        self.assertFalse(q.jobs[0].range_export)
-        with mock.patch.object(q, "command"), mock.patch("translation_queue.messagebox.showerror") as error:
-            self.assertTrue(q.validate())  # Global export does not require an output for this range.
-            q.app.komga_path.set(str(chapter))
-            self.assertTrue(q.validate())
-            error.assert_not_called()
-            q.jobs[0].range_export = True
-            self.assertTrue(q.validate())  # The worker rejects this job, without blocking other paths.
-            q.export.set(False)
-            q.app.komga_path.set("")
-            self.assertFalse(q.validate())  # Per-job opt-in requires an output even when global export is off.
-            q.app.komga_path.set(str(self.folder / "Komga"))
-            self.assertTrue(q.validate())
-            q.app.komga_path.set("")
-            q.jobs.append(Job(chapter, "export"))
-            q.jobs[0].range_export = False
-            self.assertFalse(q.validate())  # A separate manual export keeps its own requirements.
-        another.destroy()
-
-    def test_page_range_rejects_multi_selection_nontranslation_busy_and_bad_values(self):
-        from ui_language import tr
-        chapter = self.chapter("Chapter 1")
-        (chapter / "1.png").touch()
-        q = self.app.translation_queue
-        q.add_paths([chapter], "translate")
-        q.add_paths([chapter], "export")
-        selections = ((), tuple(str(id(j)) for j in q.jobs), (str(id(q.jobs[1])),))
-        for selection in selections:
-            q.tree.selection_set(*selection)
-            q.update_controls()
-            self.assertEqual(q.action_states["翻譯頁數"], "disabled")
-            self.assertIsNone(q.edit_page_range())
-        q.tree.selection_set(str(id(q.jobs[0])))
-        self.app.set_manga_busy(True)
-        self.assertIsNone(q.edit_page_range())
-        self.app.set_manga_busy(False)
-        q.update_controls()
-        self.assertEqual(q.action_states["翻譯頁數"], "normal")
-        dialog = q.edit_page_range()
-        box = dialog.winfo_children()[0]
-        box.grid_slaves(row=2, column=1)[0].set("0")
-        buttons = box.grid_slaves(row=6)[0].winfo_children()
-        with mock.patch("translation_queue.messagebox.showerror") as error:
-            next(b for b in buttons if b["text"] == tr("套用")).invoke()
-        error.assert_called_once()
-        self.assertEqual(q.jobs[0].start_page, 1)
-        self.assertTrue(dialog.winfo_exists())
-        dialog.destroy()
 
     def test_translation_completion_opens_final_location_once(self):
         from queue_worker import run_jobs
@@ -2442,10 +2118,8 @@ class WorkflowTests(unittest.TestCase):
         q.retry()
         self.assertEqual((q.jobs[0].status, q.jobs[0].error), ("pending", ""))
 
-    def test_statistics_overview_and_progress_times_fit_each_language(self):
-        import json
+    def test_progress_times_fit_each_language(self):
         from ui_language import tr
-        from queue_history import MODEL_COLUMNS
         for language in ('zh-TW', 'en', 'ja'):
             with self.subTest(language=language):
                 case = WorkflowTests()
@@ -2454,26 +2128,6 @@ class WorkflowTests(unittest.TestCase):
                 try:
                     root, q = case.root, case.app.translation_queue
                     root.deiconify()
-                    q.usage_records[0, 'OCR'] = dict(model='demo', total_tokens=12345, prompt=12000,
-                                                    requests=2, cost='0.000021', missing_usage_requests=0,
-                                                    unpriced_requests=0)
-                    q.open_model_stats()
-                    root.update()
-                    table = q.model_usage_table
-                    overview = ('scope', 'model', 'total_tokens', 'requests', 'cost')
-                    self.assertEqual(table['displaycolumns'], overview)
-                    self.assertLessEqual(sum(table.column(key, 'width') for key in overview), table.winfo_width())
-                    row = json.dumps(['OCR', 'demo'])
-                    table.selection_set(row)
-                    values = table.item(row, 'values')
-                    table.column_toggle.invoke()
-                    self.assertEqual(table['displaycolumns'], tuple(MODEL_COLUMNS))
-                    table.xview_moveto(1)
-                    table.column_toggle.invoke()
-                    self.assertEqual(table.item(row, 'values'), values)
-                    self.assertEqual(table.selection(), (row,))
-                    self.assertEqual(table.xview()[0], 0)
-                    self.assertEqual(q.usage_table.set('OCR', 'cost'), 'US$0.000021')
                     q.toggle_progress()
                     popup = q.bt_bars['OCR'].winfo_toplevel()
                     popup.geometry('760x340')
@@ -2551,7 +2205,7 @@ class WorkflowTests(unittest.TestCase):
                     widgets = (app.library_menu, app.enqueue_button, *q.step_buttons.values(),
                                q.start_button, q.pause_button, q.stop_button,
                                q.operations_button, q.view_button, q.workflow_choice,
-                               q.history_button, q.stats_button, q.progress_button)
+                               q.history_button, q.progress_button)
                     self.assertTrue(q.tree.bbox(str(id(q.jobs[-1]))))  # every queued job stays visible
                     for widget in widgets:
                         self.assertTrue(widget.winfo_ismapped())
@@ -2734,7 +2388,7 @@ class WorkflowTests(unittest.TestCase):
         finish_animation()
         self.assertEqual(panes.sashpos(0), 0)
         self.assertGreater(q.tree.winfo_width(), before)
-        for toggle in (q.toggle_progress, q.toggle_usage):
+        for toggle in (q.toggle_progress,):
             toggle()
             self.root.update()
             self.assertEqual(panes.sashpos(0), 0)
@@ -2787,25 +2441,19 @@ class WorkflowTests(unittest.TestCase):
         initial = (panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height())
         for _ in range(2):
             q.progress_button.invoke()
-            q.view_menu.invoke(0)
             self.root.update()
             self.assertTrue(q.bt_bars['OCR'].master.winfo_ismapped())
-            self.assertTrue(q.usage_table.master.winfo_ismapped())
             self.assertTrue(self.app.enqueue_button.winfo_ismapped())
             self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()), initial)
             q.toggle_progress()
-            q.toggle_usage()
             self.root.update()
             self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()), initial)
         q.history_button.invoke()
         self.root.update()
         self.assertTrue(q.history_window.winfo_exists())
-        self.assertTrue(q.stats_button.winfo_ismapped())
 
 
-    def test_queue_sections_collapse_independently_and_keep_receiving_updates(self):
-        from queue_worker import parse_bt_usage
-        from test_bt_usage import usage_line
+    def test_progress_section_collapses_and_keeps_receiving_updates(self):
         q = self.app.translation_queue
         self.root.geometry('980x720')
         self.root.deiconify()
@@ -2814,14 +2462,10 @@ class WorkflowTests(unittest.TestCase):
         self.app.panes.sashpos(0, 120)
         self.root.update()
         progress_grid = q.bt_bars['OCR'].master
-        usage_grid = q.usage_table.master
         self.assertFalse(progress_grid.winfo_ismapped())
-        self.assertFalse(usage_grid.winfo_ismapped())
         q.toggle_progress()
-        q.toggle_usage()
         self.root.update()
         self.assertTrue(progress_grid.winfo_ismapped())
-        self.assertTrue(usage_grid.winfo_ismapped())
         self.assertTrue(q.tree.winfo_ismapped())
         expanded_height = q.tree.winfo_height()
         self.app.set_manga_busy(True)
@@ -2831,29 +2475,20 @@ class WorkflowTests(unittest.TestCase):
         q.toggle_progress()
         self.root.update()
         self.assertFalse(progress_grid.winfo_ismapped())
-        self.assertTrue(usage_grid.winfo_ismapped())
         self.assertEqual(q.tree.winfo_height(), expanded_height)
-        q.toggle_usage()
-        self.root.update_idletasks()
-        self.assertFalse(usage_grid.winfo_ismapped())
         self.assertTrue(q.view_button.winfo_ismapped())
         for event in [('bt_progress', 'OCR', 50, 24, 48, '01:00'),
                       ('stage_time', 0, 'OCR', 60),
-                      ('usage', 0, parse_bt_usage(usage_line())),
                       ('stage', '匯出', 10), ('done',)]:
             q.events.put(event)
         with mock.patch('translation_queue.time.monotonic', return_value=220):
             q.poll()
         q.toggle_progress()
-        q.toggle_usage()
         self.root.update_idletasks()
         self.assertTrue(progress_grid.winfo_ismapped())
-        self.assertTrue(usage_grid.winfo_ismapped())
         self.assertEqual(q.bt_bars['OCR']['value'], 50)
         self.assertIn('24/48', q.bt_labels['OCR'].get())
         self.assertIn('00:01:00', q.time_labels['OCR'].get())
-        self.assertIn('1.27M', q.usage_labels['total'].get())
-        self.assertIn('US$2.49', q.usage_labels['total'].get())
         self.assertIn('00:02:00', q.elapsed_label.get())
         self.assertTrue(q.stage.winfo_ismapped())
 
@@ -2863,7 +2498,6 @@ class WorkflowTests(unittest.TestCase):
         self.root.update()
         q = self.app.translation_queue
         q.toggle_progress()
-        q.toggle_usage()
         self.root.update()
         self.app.close()
         saved = comic.load_json(self.settings, {})
@@ -2875,7 +2509,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (900, 700))
         q = self.app.translation_queue
         self.assertFalse(q.bt_bars['OCR'].master.winfo_ismapped())
-        self.assertFalse(q.usage_table.master.winfo_ismapped())
     def test_secondary_actions_add_path_summary_komga_and_ntfy_url(self):
         import translation_queue
         q = self.app.translation_queue
@@ -2942,8 +2575,7 @@ class WorkflowTests(unittest.TestCase):
                     self.app.folder_tree.item(series, open=True)
                     self.app.load_series_children(series)
                 windows = [self.root]
-                for opener in (self.app.open_aggregate, q.open_history, q.open_model_stats, q.open_jev_stats, q.scheduler.show,
-                               lambda: translation_queue.open_pricing(self.root, q.token_rates, self.app.save_settings)):
+                for opener in (self.app.open_aggregate, q.open_history, q.scheduler.show):
                     before = set(self.root.winfo_children())
                     opener()
                     self.root.update()
@@ -3002,30 +2634,6 @@ class WorkflowTests(unittest.TestCase):
         self.root.update()
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (900, 700))
 
-    def test_usage_totals_do_not_double_count_scopes_or_repeated_summaries(self):
-        from queue_worker import parse_bt_usage
-        from test_bt_usage import usage_line
-        q = self.app.translation_queue
-        records = [parse_bt_usage(usage_line(scope, tokens, cost)) for scope, tokens, cost in
-                   [('OCR ', 503029, '0.971684'), ('translation ', 771156, '1.511601'), ('', 1274185, '2.483284')]]
-        for record in records + [records[-1]]:
-            q.events.put(('usage', 0, record))
-        q.poll()
-        self.assertIn('503.03K', q.usage_labels['OCR'].get())
-        self.assertIn('US$0.98', q.usage_labels['OCR'].get())
-        self.assertIn('771.16K', q.usage_labels['translation'].get())
-        self.assertIn('US$1.52', q.usage_labels['translation'].get())
-        self.assertIn('1.27M', q.usage_labels['total'].get())
-        self.assertIn('US$2.49', q.usage_labels['total'].get())
-        q.events.put(('usage', 1, records[-1]))
-        q.poll()
-        self.assertIn('2.55M', q.usage_labels['total'].get())
-        self.assertIn('US$4.97', q.usage_labels['total'].get())
-        q.events.put(('usage', 1, parse_bt_usage(usage_line(cost='unavailable'))))
-        q.poll()
-        self.assertIn('US$2.49', q.usage_labels['total'].get())
-        self.assertIn('僅含已知金額', q.usage_labels['total'].get())
-
     def test_history_columns_fit_without_horizontal_scrolling(self):
         self.app.translation_queue.open_history()
         window = self.app.translation_queue.history_window
@@ -3033,7 +2641,7 @@ class WorkflowTests(unittest.TestCase):
             window.geometry(f"{width}x700")
             self.root.update()
             columns = window.tree['displaycolumns']
-            self.assertTrue({'status', 'tokens', 'cost', 'requests'}.issubset(columns))
+            self.assertTrue({'status', 'jobs', 'elapsed'}.issubset(columns))
             total = sum(window.tree.column(key, 'width') for key in ('#0', *columns))
             self.assertLessEqual(total, window.tree.winfo_width())
             self.assertEqual(window.tree.xview(), (0.0, 1.0))
@@ -3042,31 +2650,30 @@ class WorkflowTests(unittest.TestCase):
 
     def test_history_grand_totals_stay_at_bottom_and_ignore_filters_and_selection(self):
         from queue_history import save_run
-        usage = dict(total_tokens=1000, requests=1, cost='0.004', missing_usage_requests=0, unpriced_requests=0)
         for index in range(2):
             record = dict(id=f'run-{index}', started_at=f'2026-09-1{index + 3}', saved_at='2026-09-15',
                           status='done', elapsed_seconds=3600, jobs=[dict(
-                              path=f'Chapter {index}', action='export', status='done', usage={'total': usage})])
+                              path=f'Chapter {index}', action='export', status='done')])
             save_run(self.app.history_path, record)
         self.app.translation_queue.open_history()
         window = self.app.translation_queue.history_window
         self.root.update()
-        expected = [window.totals.item(row, 'values') for row in window.totals.get_children()]
-        self.assertEqual({key: var.get() for key, var in window.total_counts.items()}, {'runs': '2', 'jobs': '2', 'elapsed': '02:00:00'})
-        self.assertEqual(window.totals.item('total', 'values'), ('合計', '2.00K', 'US$0.008000', '2', '完整', '完整'))
+        totals = lambda: {key: var.get() for key, var in window.total_counts.items()}
+        expected = {'runs': '2', 'jobs': '2', 'elapsed': '02:00:00'}
+        self.assertEqual(totals(), expected)
         window.tree.selection_set('run-0')
         window.show_details()
-        self.assertEqual([window.totals.item(row, 'values') for row in window.totals.get_children()], expected)
+        self.assertEqual(totals(), expected)
         window.keyword.set('Chapter 0')
         window.start.set('2026-09-13')
         window.end.set('2026-09-13')
         window.refresh()
         self.assertEqual(len(window.tree.get_children()), 1)
-        self.assertEqual([window.totals.item(row, 'values') for row in window.totals.get_children()], expected)
+        self.assertEqual(totals(), expected)
         window.keyword.set('no matching folder')
         window.refresh()
         self.assertEqual(window.tree.get_children(), ())
-        self.assertEqual([window.totals.item(row, 'values') for row in window.totals.get_children()], expected)
+        self.assertEqual(totals(), expected)
         window.geometry('820x480')
         self.root.update()
         self.assertGreater(window.totals.winfo_rooty(), window.details.winfo_rooty())
@@ -3076,7 +2683,6 @@ class WorkflowTests(unittest.TestCase):
         save_run(self.app.history_path, record)
         window.refresh()
         self.assertEqual(window.total_counts['runs'].get(), '3')
-        self.assertEqual(window.totals.set('total', 'cost'), 'US$0.02')
         window.refresh()
         self.assertEqual(window.total_counts['runs'].get(), '3')
 
@@ -3100,85 +2706,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(window.tree.get_children('stopped')), len(statuses))
         self.assertEqual(self.app.history_path.read_bytes(), original)
 
-    def test_queue_totals_match_collapsed_history_and_folder_breakdown(self):
+    def test_history_records_checkpoints_failures_and_survives_restart(self):
         from queue_history import find_runs
-        from queue_worker import parse_bt_usage
-        from test_bt_usage import usage_line
-        first, second = self.chapter('Chapter 1'), self.chapter('Chapter 2')
-        q = self.app.translation_queue
-        q.add_paths([first, second], 'translate')
-        with mock.patch.object(q, 'validate', return_value=True), mock.patch('translation_queue.threading.Thread'):
-            q.start()
-        for index, values in enumerate((
-                [('OCR ', 1000, '0.3334'), ('translation ', 2000, '0.6676'), ('', 3000, '1.001')],
-                [('OCR ', 2000, '0.5'), ('translation ', 3000, '1.501'), ('', 5000, '2.001')])):
-            for scope, tokens, cost in values + [values[-1]]:
-                q.events.put(('usage', index, parse_bt_usage(usage_line(scope, tokens, cost))))
-            for event in [('stage_time', index, 'OCR', 5), ('stage_time', index, 'Translation', 10),
-                          ('status', index, 'done', ''),
-                          ('job_time', index, '2026-09-13T01:00:00+08:00', '2026-09-13T01:00:15+08:00', 15),
-                          ('total', index + 1)]:
-                q.events.put(event)
-            q.poll()
-        q.events.put(('run_time', '2026-09-13T01:00:00+08:00', '2026-09-13T01:00:30+08:00', 30))
-        q.events.put(('done',))
-        q.poll()
-        self.assertIn('3.00K', q.usage_labels['OCR'].get())
-        self.assertIn('5.00K', q.usage_labels['translation'].get())
-        self.assertIn('8.00K', q.usage_labels['total'].get())
-        self.assertIn('US$3.01', q.usage_labels['total'].get())  # Round after summing original costs.
-        q.open_history()
-        window = q.history_window
-        self.root.update()
-        batch = window.tree.get_children()[0]
-        window.load_children(batch)
-        folders = window.tree.get_children(batch)
-        self.assertEqual(len(folders), 2)
-        self.assertFalse(window.tree.item(batch, 'open'))
-        self.assertFalse(window.tree.bbox(folders[0]))
-        self.assertEqual(window.tree.set(batch, 'tokens'), '8.00K')
-        self.assertNotIn('usage', window.tree['columns'])
-        for scope in ('OCR', 'translation', 'total'):
-            self.assertTrue(window.detail_tables['usage'].exists(scope))
-        self.assertEqual(window.detail_tables['usage'].set('total', 'tokens'), '8.00K')
-        self.assertNotIn(str(first), detail_values(window))
-        window.tree.item(batch, open=True)
-        self.root.update_idletasks()
-        for folder, tokens, cost in zip(folders, ('3.00K', '5.00K'), ('US$1.01', 'US$2.01')):
-            self.assertFalse(window.tree.item(folder, 'open'))
-            self.assertTrue(window.tree.bbox(folder))
-            self.assertEqual(tokens, window.tree.set(folder, 'tokens'))
-            self.assertIn(cost, window.tree.set(folder, 'cost'))
-        window.load_children(folders[0])
-        scopes = window.tree.get_children(folders[0])
-        self.assertEqual([window.tree.item(item, 'text') for item in scopes], ['OCR', '翻譯', '合計'])
-        self.assertFalse(window.tree.bbox(scopes[0]))
-        window.tree.item(folders[0], open=True)
-        self.root.update_idletasks()
-        self.assertTrue(window.tree.bbox(scopes[0]))
-        self.assertEqual('1.00K', window.tree.set(scopes[0], 'tokens'))
-        self.assertEqual(window.tree.set(scopes[0], 'elapsed'), '00:00:05')
-        window.tree.selection_set(scopes[0])
-        window.show_details()
-        self.assertIn(str(first), detail_values(window))
-        self.assertNotIn(str(second), detail_values(window))
-        self.assertIn('00:00:15', detail_values(window))
-        window.refresh()
-        self.assertTrue(window.tree.item(batch, 'open'))
-        self.assertTrue(window.tree.item(folders[0], 'open'))
-        self.assertEqual(window.tree.selection(), (scopes[0],))
-        q.add_paths([self.chapter('Chapter 3')], 'translate')
-        with mock.patch.object(q, 'validate', return_value=True), mock.patch('translation_queue.threading.Thread'):
-            q.start()
-        self.assertEqual(q.usage_labels['total'].get(), '尚未回報')
-        self.assertEqual(len(find_runs(self.app.history_path)), 2)
-        window.refresh()
-        self.assertEqual('8.00K', window.tree.set(batch, 'tokens'))
-
-    def test_history_records_checkpoints_usage_failures_and_survives_restart(self):
-        from queue_history import find_runs
-        from queue_worker import parse_bt_usage, run_jobs
-        from test_bt_usage import usage_line
+        from queue_worker import run_jobs
         first, second = self.chapter('Chapter 1'), self.chapter('Chapter 2')
         for chapter in (first, second):
             (chapter / '1.png').write_bytes(b'source')
@@ -3192,15 +2722,10 @@ class WorkflowTests(unittest.TestCase):
         def translate(*_args, **kwargs):
             nonlocal count
             count += 1
-            for scope in ('OCR ', 'translation ', ''):
-                record = parse_bt_usage(usage_line(scope, cost='2.483284' if count == 1 else 'unavailable',
-                                                   subtotal='0.125', unpriced=0 if count == 1 else 1))
-                kwargs['usage'](record)
-                kwargs['usage'](record)  # Repeated log summaries must not create duplicate charges.
             kwargs['timing']('OCR', 20)
             kwargs['timing']('Translation', 30)
             if count == 2:
-                raise RuntimeError('translation failed after usage report')
+                raise RuntimeError('translation failed after stage timing')
 
         def emit(event):
             q.events.put(event)
@@ -3223,10 +2748,6 @@ class WorkflowTests(unittest.TestCase):
             self.assertIsNotNone(job['started_at'])
             self.assertGreaterEqual(job['elapsed_seconds'], 0)
             self.assertEqual(job['stage_seconds']['OCR'], 20)
-            self.assertEqual(job['usage']['total']['total_tokens'], 1274185)
-        self.assertEqual(stored[0]['jobs'][0]['usage']['total']['cost'], '2.483284')
-        self.assertEqual(stored[0]['jobs'][1]['usage']['total']['cost'], '0.125')
-        self.assertIn('US$2.61', q.usage_labels['total'].get())
         q.clear_completed()
         self.assertEqual(len(find_runs(self.app.history_path)), 1)
         self.root.update_idletasks()
@@ -3240,23 +2761,19 @@ class WorkflowTests(unittest.TestCase):
         q.history_button.invoke()
         window = q.history_window
         self.assertEqual(len(window.tree.get_children()), 1)
-        self.assertEqual('2.55M', window.tree.set(window.tree.get_children()[0], 'tokens'))
-        self.assertIn('US$2.61', detail_values(window))
         batch = window.tree.get_children()[0]
         self.assertFalse(window.tree.item(batch, 'open'))
         window.load_children(batch)
         folder = window.tree.get_children(batch)[1]
-        self.assertIn('US$2.61', window.tree.set(batch, 'cost'))
-        self.assertIn('US$0.13', window.tree.set(folder, 'cost'))
-        self.assertFalse(window.tree.item(folder, 'open'))
+        self.assertEqual(window.tree.set(folder, 'status'), '失敗')
         window.tree.item(batch, open=True)
         window.tree.selection_set(folder)
         window.show_details()
         self.assertIn(str(second), detail_values(window))
         self.assertNotIn(str(first), detail_values(window))
-        self.assertNotIn('translation failed after usage report', detail_values(window))
+        self.assertNotIn('translation failed after stage timing', detail_values(window))
         self.assertIn('未能分類', detail_values(window))
-        self.assertIn('OpenAI Standard API equivalent (not a bill)', detail_values(window))
+        self.assertIn('00:00:20', detail_values(window))
         window.keyword.set('not in history')
         window.refresh()
         self.assertEqual(window.tree.get_children(), ())
@@ -3302,13 +2819,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(stored[0]['jobs'][0]['status'], 'done')
         self.assertEqual(stored[0]['elapsed_seconds'], 5)
 
-    def test_pause_resume_keeps_one_batch_usage_and_excludes_waiting_time(self):
+    def test_pause_resume_keeps_one_batch_and_excludes_waiting_time(self):
         from queue_history import find_runs
         q = self.app.translation_queue
         self.app.komga_path.set(str(self.folder / 'Komga'))
         q.add_paths([self.chapter('Chapter 1'), self.chapter('Chapter 2')], 'cleanup')
-        usage = dict(scope='total', total_tokens=1000, requests=1, cost='0.004',
-                     missing_usage_requests=0, unpriced_requests=0)
         with mock.patch('translation_queue.threading.Thread') as worker, \
                 mock.patch.object(q, 'notify_run') as notify, \
                 mock.patch('translation_queue.time.monotonic', return_value=100) as clock:
@@ -3324,7 +2839,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse(q.pause_requested.is_set())
             q.pause_button.invoke()
             for event in [('bt_progress', 'OCR', 100, 2, 2, '00:00'), ('stage_time', 0, 'OCR', 5),
-                          ('usage', 0, usage), ('status', 0, 'done', ''),
+                          ('status', 0, 'done', ''),
                           ('job_time', 0, 'start', 'end', 5), ('total', 1), ('paused', 105)]:
                 q.events.put(event)
             clock.return_value = 105
@@ -3334,9 +2849,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual([job.status for job in q.active_jobs], ['done', 'pending'])
             self.assertEqual(q.label.get(), '已暫停；按「繼續佇列」恢復')
             self.assertFalse(q.stop_button.instate(['disabled']))
-            self.assertEqual(q.action_states['翻譯頁數'], 'disabled')
+            self.assertEqual(q.action_states['重試'], 'disabled')
             notify.assert_not_called()
-            before = q.usage_labels['total'].get()
             clock.return_value = 1000
             q.poll()
             self.assertIn('00:00:05', q.elapsed_label.get())
@@ -3348,13 +2862,12 @@ class WorkflowTests(unittest.TestCase):
             q.start_button.invoke()
             self.assertFalse(q.pause_requested.is_set())
             self.assertEqual(q.history_run['id'], batch_id)
-            self.assertEqual(q.usage_labels['total'].get(), before)
             self.assertEqual(worker.call_count, 1)
             q.events.put(('resumed', 895))
             q.poll()
             q.poll()
             self.assertIn('00:00:05', q.elapsed_label.get())
-            for event in [('status', 1, 'running', ''), ('usage', 1, usage), ('status', 1, 'done', ''),
+            for event in [('status', 1, 'running', ''), ('status', 1, 'done', ''),
                           ('job_time', 1, 'resume', 'end', 5), ('total', 2),
                           ('run_time', '2026-09-15T00:00:00+08:00', '2026-09-15T00:15:05+08:00', 10), ('done',)]:
                 q.events.put(event)
@@ -3364,8 +2877,6 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse(q.pause_requested.is_set())
             self.assertIsNone(q.paused_at)
             self.assertFalse(self.app.manga_busy)
-            self.assertIn('2.00K', q.usage_labels['total'].get())
-            self.assertIn('US$0.008000', q.usage_labels['total'].get())
             self.assertIn('00:00:10', q.elapsed_label.get())
             self.assertEqual(q.total['value'], 2)
             notify.assert_called_once()

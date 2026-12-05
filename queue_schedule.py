@@ -31,7 +31,7 @@ class QueueSchedule:
 
     @staticmethod
     def signature(job):
-        return job.path, job.action, job.start_page, job.end_page, job.range_export
+        return job.path, job.action
 
     def add(self, countdown, value):
         q = self.queue

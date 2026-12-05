@@ -11,7 +11,7 @@ from test_comic_sorting import comic
 
 
 class TranslationQueueTests(unittest.TestCase):
-    def test_selection_details_page_counts_and_ranges(self):
+    def test_selection_details_page_counts(self):
         import tkinter as tk
         from tkinter import ttk
         from translation_queue import TranslationQueue
@@ -24,10 +24,10 @@ class TranslationQueueTests(unittest.TestCase):
         q.tree = ttk.Treeview(root)
         q.search_after = None
         q.selection_details = tk.StringVar(root)
-        first = Job(Path('Manga/Chapter 1'), 'translate', start_page=3, end_page=7)
+        first = Job(Path('Manga/Chapter 1'), 'translate')
         second = Job(Path('Manga/Chapter 2'), 'translate', status='done')
         q.jobs = [first, second]
-        q.count_cache = {(first.path, 3, 7): 5, (second.path, 1, None): 12}
+        q.count_cache = {first.path: 5, second.path: 12}
         group = q.tree.insert('', 'end', iid='series:Manga')
         for job in q.jobs:
             q.tree.insert(group, 'end', iid=str(id(job)))
@@ -48,11 +48,11 @@ class TranslationQueueTests(unittest.TestCase):
         self.assertIn('已選取 3 個佇列項目', q.selection_details.get())
         q.tree.selection_set(str(id(first)))
         q.update_selection_details()
-        self.assertIn('第 3–7 頁', q.selection_details.get())
+        self.assertIn(str(first.path), q.selection_details.get())
         q.count_cache.clear()
         q.update_selection_details()
         self.assertIn('1 項計數中', q.selection_details.get())
-        q.count_cache[first.path, 3, 7] = None
+        q.count_cache[first.path] = None
         q.update_selection_details()
         self.assertIn('1 項無法計數', q.selection_details.get())
         q.tree.selection_remove(*q.tree.selection())
