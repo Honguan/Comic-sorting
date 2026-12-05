@@ -5,9 +5,8 @@ from pathlib import Path
 
 import bt_adapter
 from comic_core import load_json, save_json
-from ui_language import tr
 
-MODES = {"normal": "原本流程", "prepare": "只跑前處理", "translate": "只翻譯已前處理", "two_pass": "先全部前處理再翻譯", "parallel": "前處理與翻譯並行"}
+MODES = ("prepare", "translate")  # Phases of the parallel queue; "normal" runs one phase's jobs.
 READY = ("pending", "prepared", "skipped")
 MARKER = ".comic-sorting-prepared.json"
 TRANSLATED = ".comic-sorting-translated.json"
@@ -61,7 +60,6 @@ def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, che
                                  pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
     from queue_worker import run_jobs
     mode = settings["bt_workflow"]
-    phases = ("prepare", "translate") if mode == "two_pass" else (mode,)
     failed = set()
     finished = set()
     started = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -79,14 +77,11 @@ def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, che
         if mode not in MODES:
             raise ValueError("Unknown queue workflow: " + str(mode))
         with ExitStack() as cleanup:
-            for phase in phases:
-                if stop.is_set() or aborted:
-                    break
-                # Export and cleanup jobs need no preprocessing; they run in the translate pass.
-                indices = [i for i, job in enumerate(jobs) if i not in failed
-                           and (job.action == "translate" or phase == "translate")]
-                if not indices:
-                    break
+            phase = mode
+            # Export and cleanup jobs need no preprocessing; they run in the translate pass.
+            indices = [i for i, job in enumerate(jobs) if i not in failed
+                       and (job.action == "translate" or phase == "translate")]
+            if indices:
                 config_path = bt_adapter.phase_config(settings["bt_config"], phase,
                                                       Path(settings["bt_config"]).resolve().parent)
                 cleanup.callback(config_path.unlink, missing_ok=True)
@@ -104,9 +99,7 @@ def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, che
                         elapsed += event[3]
                         return
                     if kind == "total":
-                        # Both passes contribute equally to the visible queue progress.
-                        offset = len(jobs) if mode == "two_pass" and phase == "translate" else 0
-                        emit(("total", (offset + event[1] * len(jobs) / len(indices)) / len(phases)))
+                        emit(("total", event[1] * len(jobs) / len(indices)))
                         return
                     if kind in ("status", "job_time", "stage_time"):
                         index = indices[event[1]]
@@ -125,10 +118,6 @@ def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, che
                          pause=pause, checkpoint=save_checkpoint if checkpoint else None,
                          before_job=(lambda index: before_job(indices[index])) if before_job else None,
                          blocked_jobs=tuple(i for i, original in enumerate(indices) if original in blocked_jobs))
-        if mode == "prepare" and before_job is None:
-            for index, job in enumerate(jobs):
-                if job.action != "translate" and not stop.is_set() and not aborted:
-                    emit(("status", index, "skipped", tr("只跑前處理時不處理匯出與清理項目")))
         if not stop.is_set() and not aborted:
             emit(("total", len(jobs)))
     except Exception as error:

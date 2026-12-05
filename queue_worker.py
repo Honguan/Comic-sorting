@@ -14,7 +14,6 @@ from app_logging import logger, log_path, redact
 
 from comic_core import (chapter_export_verified, clear_work_folders, remove_completed_series, duplicate_stems,
                         export_chapter, image_files, load_json, save_json, translation_status, translations_complete)
-from ui_language import tr
 from queue_errors import error_info
 import bt_adapter
 
@@ -53,7 +52,7 @@ class Job:
 
 def action_for(path, komga_root):
     """Export chapters that already have a full result or a verified export; translate the rest."""
-    if translation_status(path)[0] == tr("可匯出"):
+    if translation_status(path)[0] == "可匯出":
         return "export"
     if str(komga_root).strip():
         try:
@@ -80,7 +79,7 @@ class TranslationSession:
 
     def open(self, command, root, env, chapter, log_context):
         if self.stop.is_set():
-            raise RuntimeError(tr("已停止"))
+            raise RuntimeError("已停止")
         if self.process is not None and self.process.poll() is None:
             # BT's headless prompt reads the next folder from stdin.
             self.process.stdin.write(bt_adapter.folder(chapter) + "\n")
@@ -218,17 +217,17 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
         logger.info("[%s] translator_%s=%s completed=%s fatal_errors=%s stopped=%s", log_context,
                     "boundary" if boundary else "exit", code, completed, len(failures), stop.is_set())
         if stop.is_set():
-            raise RuntimeError(tr("已停止；未執行此項目的後續動作"))
+            raise RuntimeError("已停止；未執行此項目的後續動作")
         if session.fatal.is_set():
-            raise RuntimeError("\n".join(failures) + tr("；紀錄：{0}").format(log_path()))
+            raise RuntimeError("\n".join(failures) + "；紀錄：{0}".format(log_path()))
         # tqdm is the only completion signal BT prints per stage.
         pipeline_complete = stages.get("Translation", 100) == 100
         if code or not completed or failures or not pipeline_complete:
             # In a reused session the finished line marks this folder done even without progress lines.
             finished_with_anomalies = completed and pipeline_complete and (boundary or bool(stages))
-            detail = (tr("流程已完成但發現異常（exit={0}）") if finished_with_anomalies else
-                      tr("BallonsTranslator 未成功完成（exit={0}）；請查看其 logs")).format(code)
-            detail += tr("；紀錄：{0}").format(log_path())
+            detail = ("流程已完成但發現異常（exit={0}）" if finished_with_anomalies else
+                      "BallonsTranslator 未成功完成（exit={0}）；請查看其 logs").format(code)
+            detail += "；紀錄：{0}".format(log_path())
             for failure in failures:
                 if failure not in recent:
                     detail += "\n" + failure
@@ -256,29 +255,29 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     from queue_phases import prepared, mark_prepared, invalidate_prepared, translated, mark_translated, invalidate_translated
     sources = image_files(path)
     if not sources:
-        raise ValueError(tr("指定路徑沒有圖片，請選擇章節或整合輸出"))
+        raise ValueError("指定路徑沒有圖片，請選擇章節或整合輸出")
     # Fail before starting the translator: colliding outputs only surface after paid work.
     duplicates = duplicate_stems(sources)
     if duplicates:
-        raise ValueError(tr("來源有同名不同副檔名的圖片，翻譯結果會互相覆蓋；請先移除重複檔：{0}").format(
+        raise ValueError("來源有同名不同副檔名的圖片，翻譯結果會互相覆蓋；請先移除重複檔：{0}".format(
             "、".join(" / ".join(names) for names in duplicates[:5])))
     if translated(path, sources):
         status, results = translation_status(path)
-        if status == tr("可匯出"):
+        if status == "可匯出":
             # Translated cleanly before (e.g. only export or upload failed): continue from export.
             if phase == "prepare":
-                emit(("status", index, "prepared", tr("翻譯已完成，略過前處理")))
+                emit(("status", index, "prepared", "翻譯已完成，略過前處理"))
                 return None
             logger.info("[%s] translation_reused results=%s", job_id, len(results))
-            return True, tr("翻譯已完成，從匯出繼續"), None, results[0].parent
+            return True, "翻譯已完成，從匯出繼續", None, results[0].parent
     ready = prepared(path, sources) if phase else False
     if (phase == "prepare" and ready) or (phase == "translate" and not ready):
-        note = "" if ready else tr("尚未完成前處理，或來源／前處理成果已變更；請先跑前處理")
+        note = "" if ready else "尚未完成前處理，或來源／前處理成果已變更；請先跑前處理"
         emit(("status", index, "prepared" if ready else "skipped", note))
         return None
     enabled = bt_adapter.stages(settings["bt_config"])
     if not any(enabled.values()):
-        raise ValueError(tr("請至少啟用一個 BallonsTranslator 處理階段"))
+        raise ValueError("請至少啟用一個 BallonsTranslator 處理階段")
     emit(("bt_reset", len(sources), enabled))
     if any(enabled[name] for name in ("Text Detection", "OCR", "Inpaint")):
         invalidate_prepared(path)
@@ -293,20 +292,20 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     completion_note = diagnostic or ""
     if phase == "prepare":
         if completion_note or stop.is_set():
-            raise RuntimeError(completion_note or tr("已停止"))
+            raise RuntimeError(completion_note or "已停止")
         if not bt_adapter.preprocessed(path, sources):
-            raise RuntimeError(tr("尚未完成前處理，或來源／前處理成果已變更；請先跑前處理"))
+            raise RuntimeError("尚未完成前處理，或來源／前處理成果已變更；請先跑前處理")
         mark_prepared(path, sources)
         emit(("status", index, "prepared", ""))
         return None
     status, results = translation_status(path)
     if not translations_complete(sources, results):
-        raise RuntimeError(tr("翻譯結果不完整，未執行後續動作"))
-    whole_chapter = status == tr("可匯出")
+        raise RuntimeError("翻譯結果不完整，未執行後續動作")
+    whole_chapter = status == "可匯出"
     if whole_chapter and diagnostic:
         # A failed LLM step still writes pages, so a full page count does not prove the text is there.
         whole_chapter = False
-        completion_note = "\n".join((completion_note, tr("翻譯過程出現錯誤，略過自動匯出與清理；請檢查結果後再手動匯出")))
+        completion_note = "\n".join((completion_note, "翻譯過程出現錯誤，略過自動匯出與清理；請檢查結果後再手動匯出"))
         logger.info("[%s] run_warning export_cleanup_skipped", job_id)
     if whole_chapter:
         mark_translated(path, sources)
@@ -319,19 +318,19 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
     whole_chapter, completion_note, diagnostic, result_path = outcome
     action = job.action
     if stop.is_set():
-        raise RuntimeError(tr("已停止"))
+        raise RuntimeError("已停止")
     if whole_chapter and job.should_export(settings.get("bt_export", False)):
         if not str(output).strip():
-            raise ValueError(tr("請設定 Komga 輸出路徑"))
+            raise ValueError("請設定 Komga 輸出路徑")
         target = Path(output).resolve()
         if target.is_relative_to(path) or path.is_relative_to(target):
-            raise ValueError(tr("匯出與漫畫路徑不可互相包含"))
+            raise ValueError("匯出與漫畫路徑不可互相包含")
         state_file = target / ".comic-sorting-state.json"
         state = load_json(state_file, {}, strict=True)
-        if action == "export" and translation_status(path)[0] != tr("可匯出"):
+        if action == "export" and translation_status(path)[0] != "可匯出":
             # Result was cleaned after an earlier export: nothing to rebuild or upload.
             chapter_export_verified(path, target, state)
-            completion_note = tr("已匯出過，略過匯出")
+            completion_note = "已匯出過，略過匯出"
             result_path = None
         else:
             emit(("stage", "匯出", 0))
@@ -342,7 +341,7 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             logger.info("[%s] export_%s output=%s", job_id, export_action, archive)
             emit(("stage", "匯出", 100))
     if stop.is_set():
-        raise RuntimeError(tr("已停止，未執行後續清理"))
+        raise RuntimeError("已停止，未執行後續清理")
     gcs = settings.get("gcs_upload") if result_path is not None and str(result_path).endswith(".cbz") else None
     upload_failed = False
     if gcs:
@@ -355,11 +354,11 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             emit(("stage", "上傳", 100))
         except Exception as error:
             if stop.is_set():
-                raise RuntimeError(tr("已停止，未執行後續清理")) from error
+                raise RuntimeError("已停止，未執行後續清理") from error
             # The translation is done; keep cache, result and CBZ so the upload can be retried.
             upload_failed = True
             logger.warning("[%s] gcs_upload_failed object=%s error=%s", job_id, name, redact(str(error)))
-            completion_note = "\n".join(filter(None, (completion_note, tr("上傳失敗，已保留快取、result 與 CBZ：{0}").format(redact(str(error))))))
+            completion_note = "\n".join(filter(None, (completion_note, "上傳失敗，已保留快取、result 與 CBZ：{0}".format(redact(str(error))))))
     if not upload_failed and (action == "cleanup" or (whole_chapter and settings.get("bt_cleanup", False) and action in ("translate", "export"))):
         folders, removed, errors = clear_work_folders(path, output, include_result=settings.get("bt_cleanup_result", False))
         logger.info("[%s] cleanup_result folders=%s removed=%s errors=%s", job_id, folders, removed, errors)
@@ -370,10 +369,10 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             root = settings.get("manga_root", "")
             # A chapter directly under the manga root would make the root itself the "series".
             if not str(root).strip() or Path(root).resolve() != path.parent.parent.resolve():
-                raise ValueError(tr("作品資料夾不在漫畫根目錄的下一層，保留作品"))
+                raise ValueError("作品資料夾不在漫畫根目錄的下一層，保留作品")
             chapters = remove_completed_series(path.parent, output, path.parent.parent)
             logger.info("[%s] series_recycled path=%s chapters=%s", job_id, path.parent, chapters)
-            completion_note = "\n".join(filter(None, (completion_note, tr("整部作品已完成匯出，作品資料夾已移至資源回收筒"))))
+            completion_note = "\n".join(filter(None, (completion_note, "整部作品已完成匯出，作品資料夾已移至資源回收筒")))
         except Exception as error:
             # An unfinished series is the normal case: keep the job successful and log why.
             logger.info("[%s] series_kept path=%s reason=%s", job_id, path.parent, redact(str(error)))
@@ -386,7 +385,7 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             pass
         logger.info("[%s] gcs_local_deleted path=%s", job_id, archive)
     if stop.is_set():
-        raise RuntimeError(tr("已停止"))
+        raise RuntimeError("已停止")
     warning = upload_failed or (action == "translate" and isinstance(diagnostic, str) and diagnostic)
     emit(("status", index, "done_warning" if warning else "done", completion_note))
     if action == "translate":
@@ -406,7 +405,7 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
     run_timestamp = datetime.now().astimezone().isoformat(timespec='seconds')
     def export_progress(count, total):
         if stop.is_set():
-            raise RuntimeError(tr("已停止；未執行此項目的後續動作"))
+            raise RuntimeError("已停止；未執行此項目的後續動作")
         emit(("stage", "匯出", int(count * 100 / total)))
 
     session = TranslationSession(stop) if phase or sum(job.action == "translate" for job in jobs) > 1 else None
@@ -439,26 +438,26 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
             if path in failed_paths or index in blocked_jobs:
                 failed_paths.add(path)
                 logger.warning("[%s] job_blocked predecessor_failed", job_id)
-                emit(("status", index, "blocked", tr("此路徑前置工作失敗，跳過後續動作")))
+                emit(("status", index, "blocked", "此路徑前置工作失敗，跳過後續動作"))
                 emit(("total", index + 1))
                 if checkpoint is not None and not checkpoint():
                     break
                 continue
             emit(("status", index, "running", ""))
             if checkpoint is not None and not checkpoint():
-                emit(("status", index, "cancelled", tr("已停止；未執行此項目的後續動作")))
+                emit(("status", index, "cancelled", "已停止；未執行此項目的後續動作"))
                 break
             job_started = time.monotonic()
             job_timestamp = datetime.now().astimezone().isoformat(timespec='seconds')
             try:
                 if action not in ("translate", "export", "cleanup"):
-                    raise ValueError(tr("不支援的佇列動作：{0}").format(action))
+                    raise ValueError("不支援的佇列動作：{0}".format(action))
                 if not path.is_dir():
-                    raise ValueError(tr("漫畫路徑不存在"))
+                    raise ValueError("漫畫路徑不存在")
                 if job.should_export(settings.get("bt_export", False)) and str(output).strip():
                     target = Path(output).resolve()
                     if target.is_relative_to(path) or path.is_relative_to(target):
-                        raise ValueError(tr("匯出與漫畫路徑不可互相包含"))
+                        raise ValueError("匯出與漫畫路徑不可互相包含")
                 if action == "translate":
                     outcome = translate_job(job, index, path, settings, session, phase, stop, emit, job_id)
                 else:

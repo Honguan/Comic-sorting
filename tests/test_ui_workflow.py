@@ -8,7 +8,6 @@ from unittest import mock
 
 from test_comic_sorting import comic
 from queue_worker import Job
-from ui_language import set_language
 import ui_theme
 
 
@@ -113,51 +112,29 @@ class WorkflowTests(unittest.TestCase):
         q.retry()
         self.assertEqual(q.jobs[0].status, 'pending')
 
-    def test_phase_modes_restore_prepared_jobs_and_scope_schedules(self):
-        from queue_phases import MODES
-        from ui_language import tr
+    def test_parallel_queue_restores_prepared_jobs_and_starts_export_jobs(self):
         q = self.app.translation_queue
         q.jobs = [Job(self.folder / 'Manga/Chapter 1', 'translate', 'prepared'),
                   Job(self.folder / 'Manga/Chapter 2', 'translate', 'skipped'),
                   Job(self.folder / 'Manga/Chapter 3', 'translate', 'done'),
                   Job(self.folder / 'Manga/Chapter 4', 'export')]
-        q.workflow.set(tr(MODES['translate']))
         q.render()
         q.update_controls()
-        self.assertEqual(q.start_targets(), tuple(q.jobs[:2]))
+        # The parallel queue runs export-only jobs in its translate worker, so they are start targets.
+        self.assertEqual(q.start_targets(), (q.jobs[0], q.jobs[1], q.jobs[3]))
         self.assertEqual(str(q.start_button['state']), 'normal')
-        self.assertEqual(q.settings()['bt_workflow'], 'translate')
-        before = q.scheduler.options()
-        q.workflow.set(tr(MODES['prepare']))
-        self.assertNotEqual(q.scheduler.options(), before)
-        q.cleanup.set(True)
-        with mock.patch('translation_queue.messagebox.askyesno') as confirm:
-            self.assertTrue(q.confirm_cleanup())
-            confirm.assert_not_called()
+        self.assertEqual(q.start_button['text'], '開始執行')
+        self.assertEqual(q.settings()['bt_workflow'], 'parallel')
         self.assertTrue(self.app.save_settings())
         from comic_core import load_json
         settings = load_json(self.settings, {})
-        self.assertEqual(settings['bt_workflow'], 'prepare')
+        self.assertEqual(settings['bt_workflow'], 'parallel')
         self.assertEqual(settings['bt_jobs'][0]['status'], 'prepared')
-        with mock.patch('translation_queue.threading.Thread') as worker:
-            for index, (mode, label) in enumerate(zip(MODES, ('開始執行', '開始前處理', '開始翻譯', '開始兩輪', '開始並行'))):
-                q.workflow_menu.invoke(index)
-                self.assertEqual(q.workflow_mode(), mode)
-                self.assertEqual(q.start_button['text'], tr(label))
-                self.assertEqual(q.settings()['bt_workflow'], mode)
-            worker.assert_not_called()
-        q.running = True
-        q.update_controls()
-        self.assertEqual(str(q.workflow_choice['state']), 'disabled')
-        self.assertTrue(all(q.workflow_menu.entrycget(i, 'state') == 'disabled' for i in range(len(MODES))))
-        q.running = False
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name).resolve()
         self.settings = self.folder / "settings.json"
-        # These tests cover the sequential flow; new installs default to the parallel one.
-        self.settings.write_text('{"bt_workflow": "normal"}', encoding="utf-8")
         self.patch = mock.patch.object(comic, "settings_path", return_value=self.settings)
         self.patch.start()
         self.root = tk.Tk()
@@ -171,29 +148,19 @@ class WorkflowTests(unittest.TestCase):
         self.root.destroy()
         self.patch.stop()
         self.temp.cleanup()
-        set_language("zh-TW")
 
     def test_direct_operations_notify_once_before_dialog_and_keep_results(self):
         app = self.app
-        output = self.folder / 'Chapter 1-2'
         cases = [
-            ('aggregate', ('done', output, ([], [])), False, 'done'),
-            ('aggregate', ('done', output, ([], ['cleanup denied'])), False, 'failed'),
-            ('aggregate', ('error', RuntimeError('merge denied')), False, 'failed'),
-            ('aggregate', ('done', output, ([], [])), True, 'done'),
-            ('aggregate', ('done', output, ([], ['cleanup denied'])), True, 'failed'),
-            ('cleanup', ('cleanup_done', (2, 3, [])), False, 'done'),
-            ('cleanup', ('cleanup_done', (2, 3, ['cleanup denied'])), False, 'failed'),
-            ('cleanup', ('cleanup_error', RuntimeError('cleanup denied')), False, 'failed'),
+            (('cleanup_done', (2, 3, [])), 'done'),
+            (('cleanup_done', (2, 3, ['cleanup denied'])), 'failed'),
+            (('cleanup_error', RuntimeError('cleanup denied')), 'failed'),
         ]
-        for operation, event, enqueue, expected in cases:
-            with self.subTest(operation=operation, event=event, enqueue=enqueue):
-                app.translate_after = enqueue
-                events = app.aggregate_events if operation == 'aggregate' else app.events
-                poll = app.poll_aggregate_events if operation == 'aggregate' else app.poll_events
+        for event, expected in cases:
+            with self.subTest(event=event):
+                events, poll = app.events, app.poll_events
                 with mock.patch.object(app.translation_queue.notifications, 'send') as send, \
                      mock.patch.object(app, 'load_folders'), \
-                     mock.patch.object(app.translation_queue, 'add_paths') as add, \
                      mock.patch.object(comic.messagebox, 'showinfo', side_effect=lambda *a, **k: self.assertTrue(send.called)), \
                      mock.patch.object(comic.messagebox, 'showwarning', side_effect=lambda *a, **k: self.assertTrue(send.called)), \
                      mock.patch.object(comic.messagebox, 'showerror', side_effect=lambda *a, **k: self.assertTrue(send.called)):
@@ -202,13 +169,11 @@ class WorkflowTests(unittest.TestCase):
                     send.assert_called_once()
                     self.assertEqual(send.call_args.args[0], expected)
                     self.assertEqual(send.call_args.args[3], 4 if expected == 'failed' else 3)
-                    self.assertEqual(add.called, enqueue)
                     self.assertTrue(events.empty())
         with mock.patch.object(app.translation_queue.notifications, 'send', side_effect=RuntimeError('notification failed')), \
              mock.patch.object(app, 'load_folders'), mock.patch.object(comic.messagebox, 'showinfo') as info:
-            app.translate_after = False
-            app.aggregate_events.put(('done', output, ([], [])))
-            app.poll_aggregate_events()
+            app.events.put(('cleanup_done', (2, 3, [])))
+            app.poll_events()
             info.assert_called_once()
             self.assertFalse(app.manga_busy)
 
@@ -423,16 +388,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(saved["Series/Chapter 1"], {"originalFingerprint": "o"})
         self.assertEqual(saved["Series/Chapter 2"], {"fingerprint": "f", "originalFingerprint": "o"})
 
-    def test_new_installation_defaults_to_parallel_workflow_in_settings(self):
-        self.settings.unlink()
+    def test_saved_sequential_workflow_still_runs_parallel(self):
+        comic.save_json(self.settings, {"bt_workflow": "two_pass"})
         window = tk.Toplevel(self.root)
         app = comic.FileAggregatorApp(window)
-        self.assertEqual(app.translation_queue.workflow_mode(), "parallel")
-        widget = app.translation_queue.workflow_choice
-        while widget.master is not None and widget.master not in (app.queue_tab, app.settings_tab):
-            widget = widget.master
-        self.assertIs(widget.master, app.settings_tab)
-        self.assertNotIn(app.translation_queue.workflow_group, app.translation_queue.footer_buttons)
+        self.assertEqual(app.translation_queue.settings()["bt_workflow"], "parallel")
 
     def test_gcs_window_uploads_selected_files_or_all(self):
         import os
@@ -572,17 +532,14 @@ class WorkflowTests(unittest.TestCase):
             start.assert_not_called()
         q.running = True
         q.update_controls()
-        for widget in (app.enqueue_button, app.aggregate_button, app.aggregate_translate_button,
-                       *q.step_buttons.values()):
+        for widget in (app.enqueue_button, *q.step_buttons.values()):
             self.assertTrue(widget.instate(["disabled"]), str(widget))
         q.running = False
         q.update_controls()
         self.assertFalse(app.enqueue_button.instate(["disabled"]))
-        self.assertFalse(app.aggregate_button.instate(["disabled"]))
         app.folder_tree.selection_set(())
         app.on_tree_select()
-        for widget in (app.enqueue_button, app.aggregate_button, app.aggregate_translate_button):
-            self.assertTrue(widget.instate(["disabled"]), str(widget))
+        self.assertTrue(app.enqueue_button.instate(["disabled"]))
 
     def test_steps_after_export_follow_the_export_switch(self):
         q = self.app.translation_queue
@@ -626,44 +583,16 @@ class WorkflowTests(unittest.TestCase):
                   if app.tree_items[item][1] in (paths[0], paths[3])]
         app.folder_tree.selection_set(leaves)
         app.on_tree_select()
-        for entry in (app.aggregate_start_entry, app.aggregate_end_entry):
-            self.assertEqual(str(entry.cget("state")), "disabled")
         self.assertFalse(app.enqueue_button.instate(["disabled"]))
         app.enqueue_button.invoke()
         self.assertEqual({job.path for job in q.jobs}, {paths[0], paths[3]})
         app.folder_tree.selection_set(app.folder_tree.get_children())
         app.on_tree_select()
-        self.assertEqual(str(app.aggregate_start_entry.cget("state")), "normal")
         with mock.patch("translation_queue.messagebox.showwarning") as warning:
             app.enqueue_button.invoke()
         warning.assert_not_called()
         self.assertEqual(sorted(job.path for job in q.jobs), sorted(paths))
         self.assertEqual(q.context_menu.entrycget(1, "label"), "重試")
-
-    def test_merge_is_a_reusable_tool_window_outside_main_tabs(self):
-        app, q = self.app, self.app.translation_queue
-        self.root.geometry("820x640")
-        self.root.deiconify()
-        self.root.update()
-        tabs = app.work_tabs.tabs()
-        self.assertNotIn(str(app.aggregate_tab), tabs)
-        self.assertEqual(app.aggregate_window.state(), "withdrawn")
-        menu = self.root.nametowidget(app.library_menu.cget("menu"))
-        index = next(i for i in range(menu.index("end") + 1) if menu.entrycget(i, "label") == comic.tr("章節整合"))
-        menu.invoke(index)
-        self.root.update()
-        popup = app.aggregate_window
-        self.assertTrue(app.aggregate_button.winfo_ismapped())
-        app.range_start.set("2")
-        self.root.tk.call(popup.protocol("WM_DELETE_WINDOW"))
-        self.assertEqual(popup.state(), "withdrawn")
-        q.options_menu.invoke("end")
-        self.root.update()
-        self.assertIs(app.aggregate_window, popup)
-        self.assertEqual(app.range_start.get(), "2")
-        self.assertEqual(app.work_tabs.tabs(), tabs)
-        self.assertEqual(app.work_tabs.select(), str(app.queue_tab))
-
 
     def test_added_chapters_translate_only_when_not_translated_or_exported(self):
         from comic_core import export_chapter, save_json, clear_work_folders
@@ -1302,8 +1231,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.app.selected_chapters(), chapters)
         self.assertEqual(len(tree.selection()), 3)
         self.assertTrue(all(self.app.tree_items[item][0] == 'chapter' for item in tree.selection()))
-        self.assertEqual(self.app.aggregate_start_entry.get(), '1')
-        self.assertEqual(self.app.aggregate_end_entry.get(), '3')
         with mock.patch.object(q, 'start') as start:
             q.add_selected()
             q.add_selected()
@@ -1360,7 +1287,7 @@ class WorkflowTests(unittest.TestCase):
         restored.clear_completed()
         self.assertEqual(restored.jobs, [])
 
-    def test_folder_types_stay_distinct_in_scan_selection_queue_and_merge(self):
+    def test_folder_types_stay_distinct_in_scan_selection_and_queue(self):
         first, last, merged = [self.chapter(name) for name in ('Chapter 1', 'Chapter 45', 'Chapter 1-45')]
         base = self.folder / 'Comics'
         self.app.apply_scan_data(base, self.app.scan_folder_data(base))
@@ -1384,17 +1311,6 @@ class WorkflowTests(unittest.TestCase):
         q.add_selected()
         self.assertEqual([q.tree.set(str(id(job)), 'kind') for job in q.jobs],
                          ['單一章節', '單一章節', '整合資料夾'])
-        # Confirmation skips merged inputs but still warns about a same-named output.
-        self.app.select_all_chapters(first.parent, base)
-        self.assertTrue(self.app.has_explicit_chapter_selection())
-        with mock.patch.object(comic.messagebox, 'showwarning') as warning, \
-                mock.patch.object(comic.messagebox, 'askyesno', return_value=False) as confirm, \
-                mock.patch.object(comic.threading, 'Thread') as worker:
-            self.app.confirm_aggregate()
-            worker.assert_not_called()
-            warning.assert_not_called()
-            self.assertIn('已略過 1 個整合資料夾', confirm.call_args.args[1])
-            self.assertIn('既有輸出將被取代', confirm.call_args.args[1])
         # Rescan and double-click retain the merged leaf's existing queue behavior.
         self.app.select_all_chapters(first.parent, base, 'merged')
         self.app.apply_scan_data(base, self.app.scan_folder_data(base))
@@ -1550,156 +1466,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse(self.app.translation_queue.stop.is_set())
             self.assertEqual(str(n.test_button['state']), 'normal')
 
-    def test_merge_enqueues_without_starting_or_requiring_translation_settings(self):
-        first, second = self.chapter("Chapter 1"), self.chapter("Chapter 2")
-        for chapter, content in ((first, b"first"), (second, b"second")):
-            (chapter / "1.png").write_bytes(content)
-        base = self.folder / "Comics"
-        self.app.base_path.set(str(base))
-        self.app.apply_scan_data(base, self.app.scan_folder_data(base))
-        self.app.folder_tree.selection_set(self.app.folder_tree.get_children()[0])
-        self.app.on_tree_select()
-        q = self.app.translation_queue
-        q.add_paths([first], "translate")
-        q.export.set(True)
-        q.cleanup.set(True)
-        self.assertEqual((q.installation.get(), self.app.komga_path.get()), ("", ""))
-        with mock.patch.object(comic.messagebox, "askyesno", return_value=True) as confirm, \
-                mock.patch.object(comic.messagebox, "showerror") as error, \
-                mock.patch.object(q, "validate", return_value=False) as validate, \
-                mock.patch.object(q, "confirm_cleanup", return_value=False) as cleanup, \
-                mock.patch.object(q, "start") as start:
-            q.integrate()
-            deadline = time.monotonic() + 5
-            while self.app.manga_busy and time.monotonic() < deadline:
-                self.root.update()
-                time.sleep(.01)
-            self.assertFalse(self.app.manga_busy)
-            confirm.assert_called_once()
-            error.assert_not_called()
-            validate.assert_not_called()
-            cleanup.assert_not_called()
-            start.assert_not_called()
-        output = first.parent / "Chapter 1-2"
-        self.assertEqual([(p.name, p.read_bytes()) for p in sorted(output.iterdir())],
-                         [("1.png", b"first"), ("2.png", b"second")])
-        self.assertEqual([(j.path, j.status) for j in q.jobs], [(first, "pending"), (output, "pending")])
-        self.assertEqual([(j["path"], j["status"]) for j in comic.load_json(self.settings, {})["bt_jobs"]],
-                         [(str(first), "pending"), (str(output), "pending")])
-        self.assertFalse(q.running)
-        self.assertIsNone(q.history_run)
-        self.assertFalse(self.app.history_path.exists())
-        self.assertEqual(self.app.work_tabs.select(), str(self.app.queue_tab))
-        self.assertIn(output, [Path(item[0]) for item in self.app.selected_tree_item()[2]])
-        with mock.patch.object(q, "validate", return_value=True) as validate, \
-                mock.patch.object(q, "confirm_cleanup", return_value=False) as cleanup, \
-                mock.patch("translation_queue.threading.Thread") as worker:
-            q.start()
-            validate.assert_called_once_with(jobs=q.active_jobs)
-            cleanup.assert_called_once_with()
-            worker.assert_not_called()
-
-    def test_sort_keeps_manual_merge_range_in_confirmation(self):
-        from ui_language import tr
-        for number in range(1, 5):
-            self.chapter(f"Chapter {number}")
-        base = self.folder / "Comics"
-        self.app.apply_scan_data(base, self.app.scan_folder_data(base))
-        self.app.folder_tree.selection_set(self.app.folder_tree.get_children()[0])
-        self.root.update()
-        for entry, number in ((self.app.aggregate_start_entry, "2"), (self.app.aggregate_end_entry, "3")):
-            entry.delete(0, "end")
-            entry.insert(0, number)
-        self.root.tk.call(self.app.folder_tree.heading("#0", "command"))
-        self.root.update()
-        self.assertEqual((self.app.aggregate_start_entry.get(), self.app.aggregate_end_entry.get()), ("2", "3"))
-        with mock.patch.object(comic.messagebox, "askyesno", return_value=False) as confirm:
-            self.app.confirm_aggregate()
-        message = confirm.call_args.args[1]
-        for number in (2, 3):
-            self.assertIn(f"Chapter {number}", message)
-        for number in (1, 4):
-            self.assertNotIn(f"Chapter {number}", message)
-
-    def test_merge_confirmation_skips_merged_within_original_range_and_cleanup(self):
-        folders = [self.chapter(name) for name in ('Chapter 1', 'Chapter 1-4', 'Chapter 2', 'Chapter 3', 'Chapter 9')]
-        for folder in folders:
-            (folder / '1.png').write_bytes(folder.name.encode())
-        base = self.folder / 'Comics'
-        self.app.apply_scan_data(base, self.app.scan_folder_data(base))
-        self.app.folder_tree.selection_set(self.app.folder_tree.get_children()[0])
-        self.app.on_tree_select()
-        for entry, value in ((self.app.aggregate_start_entry, '2'), (self.app.aggregate_end_entry, '4')):
-            entry.delete(0, 'end')
-            entry.insert(0, value)
-        self.app.remove_sources_after_aggregate.set(True)
-        self.app.keep_last_source.set(False)
-        for enqueue in (False, True):
-            with mock.patch.object(comic.messagebox, 'askyesno', return_value=True) as confirm, \
-                    mock.patch.object(comic.threading, 'Thread') as worker:
-                self.app.confirm_aggregate(translate_after=enqueue)
-                args = worker.call_args.kwargs['args']
-                self.assertEqual([item[1] for item in args[0]], ['Chapter 2', 'Chapter 3'])
-                self.assertEqual(args[1:], (0, 1, True, False))
-                self.assertIn('已略過 1 個整合資料夾', confirm.call_args.args[1])
-                self.assertEqual(self.app.translate_after, enqueue)
-            self.app.set_manga_busy(False)
-        self.app.aggregate_worker(*args)
-        output = folders[0].parent / 'Chapter 2-3'
-        self.assertEqual([(output / f'{i}.png').read_bytes() for i in (1, 2)], [b'Chapter 2', b'Chapter 3'])
-        self.assertTrue((folders[1] / 'result/1.png').exists())
-        self.assertTrue(folders[0].exists())
-        self.assertTrue(folders[4].exists())
-        self.assertFalse(folders[2].exists())
-        self.assertFalse(folders[3].exists())
-        self.app.select_all_chapters(folders[0].parent, base, 'merged')
-        with mock.patch.object(comic.messagebox, 'showinfo') as info, \
-                mock.patch.object(comic.messagebox, 'askyesno') as confirm, \
-                mock.patch.object(comic.threading, 'Thread') as worker:
-            self.app.confirm_aggregate(translate_after=True)
-            self.assertIn('沒有可整合的單一章節', info.call_args.args[1])
-            confirm.assert_not_called()
-            worker.assert_not_called()
-            self.assertFalse(self.app.manga_busy)
-
-    def test_keep_last_source_is_independent_persisted_and_used_in_confirmation(self):
-        self.assertFalse(self.app.remove_sources_after_aggregate.get())
-        self.assertTrue(self.app.keep_last_source.get())
-        self.app.keep_last_source_checkbox.invoke()
-        self.assertFalse(self.app.remove_sources_after_aggregate.get())
-        self.app.remove_sources_checkbox.invoke()
-        saved = comic.load_json(self.settings, {})
-        self.assertIs(saved['remove_sources_after_aggregate'], True)
-        self.assertIs(saved['keep_last_source'], False)
-        for number in (1, 2):
-            self.chapter(f"Chapter {number}")
-        base = self.folder / "Comics"
-        self.app.apply_scan_data(base, self.app.scan_folder_data(base))
-        self.app.folder_tree.selection_set(self.app.folder_tree.get_children()[0])
-        self.root.update()
-        with mock.patch.object(comic.messagebox, "askyesno", return_value=True) as confirm, \
-                mock.patch.object(comic.threading, "Thread") as thread:
-            self.app.confirm_aggregate()
-        self.assertIn("所有來源資料夾", confirm.call_args.args[1])
-        self.assertIn("整合輸出除外", confirm.call_args.args[1])
-        self.assertEqual(thread.call_args.kwargs['args'][-2:], (True, False))
-        self.assertTrue(self.app.keep_last_source_checkbox.instate(['disabled']))
-        self.app.set_manga_busy(False)
-        self.app.keep_last_source.set(True)
-        with mock.patch.object(comic.messagebox, "askyesno", return_value=False) as confirm:
-            self.app.confirm_aggregate()
-        self.assertIn("保留：Chapter 2", confirm.call_args.args[1])
-        for handle in self.root.tk.call("after", "info"):
-            self.root.tk.call("after", "cancel", handle)
-        self.root.destroy()
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.app = comic.FileAggregatorApp(self.root)
-        self.assertTrue(self.app.remove_sources_after_aggregate.get())
-        self.assertFalse(self.app.keep_last_source.get())
-
     def test_series_sort_settings_preserve_chapters_selection_and_survive_restart(self):
-        from ui_language import tr
         base = self.folder / "Comics"
         for name, count in (("Series 2", 1), ("Series 10", 3), ("Other", 2)):
             for number in (2, 10, 11)[:count]:
@@ -1738,7 +1505,6 @@ class WorkflowTests(unittest.TestCase):
                     self.assertTrue(tree.item(parent, "open"))
                     self.assertEqual([tree.item(item, 'text') for item in tree.get_children(parent)],
                                      ["1. Chapter 2", "2. Chapter 10", "3. Chapter 11"])
-                    self.assertEqual((self.app.aggregate_start_entry.get(), self.app.aggregate_end_entry.get()), ("2", "2"))
                     column = {"name": "#0", "chapters": "status"}.get(key, key)
                     self.assertTrue(tree.heading(column, 'text').endswith('↓' if descending else '↑'))
                     saved = comic.load_json(self.settings, {})
@@ -1928,7 +1694,6 @@ class WorkflowTests(unittest.TestCase):
 
     def test_double_click_adds_only_clicked_chapter_with_derived_action_and_deduplicates(self):
         from comic_core import load_json
-        from ui_language import tr
         first, second = self.chapter("Chapter 1"), self.chapter("Chapter 2")
         base = self.folder / "Comics"
         self.app.apply_scan_data(base, self.app.scan_folder_data(base))
@@ -2105,7 +1870,6 @@ class WorkflowTests(unittest.TestCase):
 
     def test_translation_errors_skip_automatic_export_and_cleanup(self):
         from queue_worker import run_jobs
-        from ui_language import tr
         chapter = self.chapter("Chapter 1")
         (chapter / "1.png").write_bytes(b"source")
         q = self.app.translation_queue
@@ -2123,12 +1887,11 @@ class WorkflowTests(unittest.TestCase):
         export.assert_not_called()
         cleanup.assert_not_called()
         self.assertEqual(q.jobs[0].status, "done_warning")
-        self.assertIn(tr("翻譯過程出現錯誤，略過自動匯出與清理；請檢查結果後再手動匯出"), q.jobs[0].error)
+        self.assertIn("翻譯過程出現錯誤，略過自動匯出與清理；請檢查結果後再手動匯出", q.jobs[0].error)
 
     def test_completed_anomaly_is_visible_persisted_and_can_be_retried(self):
         from comic_core import load_json
         from queue_worker import run_jobs
-        from ui_language import tr
         chapter = self.chapter("Chapter 1")
         (chapter / "1.png").write_bytes(b"source")
         q = self.app.translation_queue
@@ -2140,47 +1903,44 @@ class WorkflowTests(unittest.TestCase):
             run_jobs(q.active_jobs, dict(bt_path="installed", bt_config=""), "", True, q.stop, q.events.put)
             q.poll()
         self.assertEqual(q.jobs[0].status, "done_warning")
-        self.assertEqual(q.tree.set(str(id(q.jobs[0])), "status"), tr("完成需檢查"))
+        self.assertEqual(q.tree.set(str(id(q.jobs[0])), "status"), "完成需檢查")
         self.assertIn("3221225477", q.jobs[0].error)
         self.assertEqual(load_json(self.settings, {})["bt_jobs"][0]["status"], "done_warning")
         q.tree.selection_set(str(id(q.jobs[0])))
         q.retry()
         self.assertEqual((q.jobs[0].status, q.jobs[0].error), ("pending", ""))
 
-    def test_progress_times_fit_each_language(self):
-        from ui_language import tr
-        for language in ('zh-TW', 'en', 'ja'):
-            with self.subTest(language=language):
-                case = WorkflowTests()
-                with mock.patch.object(comic, 'load_json', return_value={'ui_language': language}):
-                    case.setUp()
-                try:
-                    root, q = case.root, case.app.translation_queue
-                    root.deiconify()
-                    q.toggle_progress()
-                    popup = q.bt_bars['OCR'].winfo_toplevel()
-                    popup.geometry('760x340')
-                    for name, eta in zip(q.bt_bars, ('12:34', '25:01:01', None, '00:00')):
-                        q.bt_progress[name] = (10, 1234, 12340, eta, True)
-                        q.bt_elapsed[name] = 100
-                        q.time_labels[name].set(tr('累計耗時：{0}').format('25:01:01'))
-                        q.show_bt_progress(name)
-                    root.update()
-                    self.assertIn('00:12:34', q.bt_labels['Text Detection'].get())
-                    self.assertIn('25:01:01', q.bt_labels['OCR'].get())
-                    self.assertIn(tr('估算中'), q.bt_labels['Inpaint'].get())
-                    self.assertIn('1,234/12,340', q.bt_labels['Translation'].get())
-                    q.show_bt_progress('Translation', '失敗')
-                    self.assertIn(tr('{0}%｜{1}/{2} 頁｜狀態 {3}').format(10, '1,234', '12,340', tr('失敗')),
-                                  q.bt_labels['Translation'].get())
-                    for widget in q.bt_bars['OCR'].master.winfo_children():
-                        self.assertTrue(widget.winfo_ismapped())
-                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
-                                             popup.winfo_rootx() + popup.winfo_width())
-                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
-                                             popup.winfo_rooty() + popup.winfo_height())
-                finally:
-                    case.tearDown()
+    def test_progress_times_fit(self):
+        case = WorkflowTests()
+        with mock.patch.object(comic, 'load_json', return_value={}):
+            case.setUp()
+        try:
+            root, q = case.root, case.app.translation_queue
+            root.deiconify()
+            q.toggle_progress()
+            popup = q.bt_bars['OCR'].winfo_toplevel()
+            popup.geometry('760x340')
+            for name, eta in zip(q.bt_bars, ('12:34', '25:01:01', None, '00:00')):
+                q.bt_progress[name] = (10, 1234, 12340, eta, True)
+                q.bt_elapsed[name] = 100
+                q.time_labels[name].set('累計耗時：{0}'.format('25:01:01'))
+                q.show_bt_progress(name)
+            root.update()
+            self.assertIn('00:12:34', q.bt_labels['Text Detection'].get())
+            self.assertIn('25:01:01', q.bt_labels['OCR'].get())
+            self.assertIn('估算中', q.bt_labels['Inpaint'].get())
+            self.assertIn('1,234/12,340', q.bt_labels['Translation'].get())
+            q.show_bt_progress('Translation', '失敗')
+            self.assertIn('{0}%｜{1}/{2} 頁｜狀態 {3}'.format(10, '1,234', '12,340', '失敗'),
+                          q.bt_labels['Translation'].get())
+            for widget in q.bt_bars['OCR'].master.winfo_children():
+                self.assertTrue(widget.winfo_ismapped())
+                self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                     popup.winfo_rootx() + popup.winfo_width())
+                self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                     popup.winfo_rooty() + popup.winfo_height())
+        finally:
+            case.tearDown()
 
 
 
@@ -2214,56 +1974,46 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(q.view_button.winfo_ismapped())
 
 
-    def test_main_actions_fit_small_windows_in_each_language(self):
-        for language in ('zh-TW', 'en', 'ja'):
-            with self.subTest(language=language):
-                case = WorkflowTests()
-                with mock.patch.object(comic, 'load_json', return_value={'ui_language': language}):
-                    case.setUp()
-                try:
-                    root, app = case.root, case.app
-                    q = app.translation_queue
-                    q.add_paths([case.chapter(f'Chapter {i}') for i in range(1, 4)])
-                    q.jobs[0].status, q.jobs[0].error = 'failed', 'Selected model is at capacity'
-                    q.render()
-                    q.tree.selection_set(str(id(q.jobs[0])))
-                    q.update_controls()
-                    root.geometry('820x640')
-                    root.deiconify()
-                    root.update()
-                    widgets = (app.library_menu, app.enqueue_button, *q.step_buttons.values(),
-                               q.start_button, q.pause_button, q.stop_button,
-                               q.operations_button, q.view_button)
-                    self.assertTrue(q.tree.bbox(str(id(q.jobs[-1]))))  # every queued job stays visible
-                    for widget in widgets:
-                        self.assertTrue(widget.winfo_ismapped())
-                        self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
-                        self.assertGreaterEqual(widget.winfo_rootx(), root.winfo_rootx())
-                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
-                                             root.winfo_rootx() + root.winfo_width())
-                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
-                                             root.winfo_rooty() + root.winfo_height())
-                    self.assertLessEqual(app.folder_tree.column('#0', 'width') + app.folder_tree.column('pages', 'width'),
-                                         app.folder_tree.winfo_width())
-                    for index in range(5):
-                        q.workflow_menu.invoke(index)
-                        root.update()
-                        for widget in (q.start_button, q.pause_button, q.stop_button):
-                            self.assertTrue(widget.winfo_ismapped())
-                            self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
-                            self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
-                                                 root.winfo_rootx() + root.winfo_width())
-                    app.panes.sashpos(0, 180)
-                    root.update()
-                    self.assertTrue(app.enqueue_button.winfo_ismapped())
-                    app.panes.sashpos(0, 430)
-                    root.update()
-                    for widget in (app.enqueue_button, *q.step_buttons.values(), q.view_button):
-                        self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
-                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
-                                             root.winfo_rootx() + root.winfo_width())
-                finally:
-                    case.tearDown()
+    def test_main_actions_fit_small_windows(self):
+        case = WorkflowTests()
+        with mock.patch.object(comic, 'load_json', return_value={}):
+            case.setUp()
+        try:
+            root, app = case.root, case.app
+            q = app.translation_queue
+            q.add_paths([case.chapter(f'Chapter {i}') for i in range(1, 4)])
+            q.jobs[0].status, q.jobs[0].error = 'failed', 'Selected model is at capacity'
+            q.render()
+            q.tree.selection_set(str(id(q.jobs[0])))
+            q.update_controls()
+            root.geometry('820x640')
+            root.deiconify()
+            root.update()
+            widgets = (app.library_menu, app.enqueue_button, *q.step_buttons.values(),
+                       q.start_button, q.pause_button, q.stop_button,
+                       q.operations_button, q.view_button)
+            self.assertTrue(q.tree.bbox(str(id(q.jobs[-1]))))  # every queued job stays visible
+            for widget in widgets:
+                self.assertTrue(widget.winfo_ismapped())
+                self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                self.assertGreaterEqual(widget.winfo_rootx(), root.winfo_rootx())
+                self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                     root.winfo_rootx() + root.winfo_width())
+                self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                     root.winfo_rooty() + root.winfo_height())
+            self.assertLessEqual(app.folder_tree.column('#0', 'width') + app.folder_tree.column('pages', 'width'),
+                                 app.folder_tree.winfo_width())
+            app.panes.sashpos(0, 180)
+            root.update()
+            self.assertTrue(app.enqueue_button.winfo_ismapped())
+            app.panes.sashpos(0, 430)
+            root.update()
+            for widget in (app.enqueue_button, *q.step_buttons.values(), q.view_button):
+                self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                     root.winfo_rootx() + root.winfo_width())
+        finally:
+            case.tearDown()
 
 
     def test_schedule_notices_new_delete_options(self):
@@ -2603,7 +2353,7 @@ class WorkflowTests(unittest.TestCase):
                     self.app.folder_tree.item(series, open=True)
                     self.app.load_series_children(series)
                 windows = [self.root]
-                for opener in (self.app.open_aggregate, q.open_history, q.scheduler.show):
+                for opener in (q.open_history, q.scheduler.show):
                     before = set(self.root.winfo_children())
                     opener()
                     self.root.update()
@@ -2763,7 +2513,8 @@ class WorkflowTests(unittest.TestCase):
 
         with mock.patch('queue_worker.translator_command', return_value=([], self.folder, None)), \
                 mock.patch('queue_worker.run_translation', side_effect=translate):
-            run_jobs(q.active_jobs, q.settings(), '', True, q.stop, emit)
+            # The single-phase executor each parallel worker runs; it needs no BallonsTranslator config.
+            run_jobs(q.active_jobs, dict(q.settings(), bt_workflow='normal'), '', True, q.stop, emit)
         q.poll()
         self.assertEqual(checkpoints[0]['status'], 'running')
         self.assertEqual(checkpoints[0]['jobs'][0]['status'], 'done')
@@ -2988,7 +2739,6 @@ class WorkflowTests(unittest.TestCase):
 
     def test_four_stage_progress_remains_independent_and_resets_per_job(self):
         from queue_worker import BT_STAGES
-        from ui_language import tr
         q = self.app.translation_queue
         q.jobs = [Job(self.folder / "Chapter 1", "translate"), Job(self.folder / "Chapter 2", "translate")]
         q.active_jobs = tuple(q.jobs)
@@ -3011,13 +2761,13 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(f'平均：{average} 秒／頁', q.bt_labels[name].get())
         q.events.put(("status", 0, "cancelled", "stop"))
         q.poll()
-        self.assertIn(tr("已停止"), q.bt_labels["Translation"].get())
+        self.assertIn("已停止", q.bt_labels["Translation"].get())
         self.assertNotIn("12:34", q.bt_labels["Translation"].get())
         self.assertIn('平均：180.00 秒／頁', q.bt_labels['Translation'].get())
         q.events.put(("status", 1, "running", ""))
         q.events.put(("bt_reset", 20, {name: name != "OCR" for name in BT_STAGES}))
         q.poll()
-        self.assertEqual(q.bt_labels["OCR"].get(), tr("未啟用"))
+        self.assertEqual(q.bt_labels["OCR"].get(), "未啟用")
         self.assertIn("0/20", q.bt_labels["Translation"].get())
         self.assertEqual(q.bt_bars["Text Detection"]["value"], 0)
         self.assertIn('平均：— 秒／頁', q.bt_labels['Translation'].get())

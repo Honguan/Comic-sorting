@@ -50,7 +50,7 @@ class PhaseTests(unittest.TestCase):
         auth = self.config.parent / 'codex/http-auth.json'
         save_json(auth, {'test_account': 'native'})
         original, account = self.config.read_bytes(), auth.read_bytes()
-        for mode in ('prepare', 'translate', 'two_pass', 'parallel'):
+        for mode in ('prepare', 'translate', 'parallel'):
             with self.subTest(mode=mode):
                 for job in self.jobs:
                     (job.path / MARKER).unlink(missing_ok=True)
@@ -301,38 +301,6 @@ class PhaseTests(unittest.TestCase):
         statuses = [e[2] for e in events if e[0] == 'phase_event' and e[2][0] == 'status']
         self.assertEqual([e[2] for e in statuses if e[1] == 0][-1], 'failed')
 
-    def test_two_pass_order_configs_and_sessions(self):
-        calls, sessions = [], {}
-        def execute(command, root, env, stop, progress, **kw):
-            path, config = Path(command[0]), load_json(command[1], {})
-            phase = phase_of(command)
-            calls.append((phase, path.name))
-            sessions.setdefault(phase, []).append(kw['session'])
-            self.assertEqual(config['other'], 'preserve')
-            self.assertEqual(config['module']['enable_translate'], phase == 'translate')
-            for name in ('detect', 'ocr', 'inpaint'):
-                self.assertEqual(config['module']['enable_' + name], phase == 'prepare')
-            if phase == 'prepare':
-                self.artifacts(path)
-            else:
-                self.assertTrue(prepared(path, [path / '[1].png']))
-                (path / 'result').mkdir()
-                (path / 'result/[1].png').write_bytes(b'translated')
-        with patch('queue_worker.TranslationSession') as session:
-            session.side_effect = lambda *a: Mock()
-            events = self.run_mode('two_pass', execute)
-        self.assertEqual(calls, [('prepare', 'Chapter 1'), ('prepare', 'Chapter 2'),
-                                 ('translate', 'Chapter 1'), ('translate', 'Chapter 2')])
-        self.assertIs(sessions['prepare'][0], sessions['prepare'][1])
-        self.assertIs(sessions['translate'][0], sessions['translate'][1])
-        self.assertIsNot(sessions['prepare'][0], sessions['translate'][0])
-        for values in sessions.values():
-            values[0].close.assert_called_once_with(graceful=True)
-        self.assertEqual([e[2] for e in events if e[0] == 'status'],
-                         ['running', 'prepared', 'running', 'prepared', 'running', 'done', 'running', 'done'])
-        self.assertEqual(events.count(('done',)), 1)
-        self.assertEqual(load_json(self.config, {}), {'module': {'enable_translate': True}, 'other': 'preserve'})
-
     def test_restart_validation_and_missing_changed_artifacts(self):
         path = self.jobs[0].path
         self.artifacts(path)
@@ -406,11 +374,11 @@ class PhaseTests(unittest.TestCase):
             calls.append((phase, Path(command[0]).name))
             if phase == 'prepare':
                 raise RuntimeError('Your workspace is out of credits')
-        events = self.run_mode('two_pass', execute)
+        events = self.run_mode('parallel', execute)
         self.assertEqual(calls, [('prepare', 'Chapter 1')])
-        self.assertFalse(any(e[:2] == ('status', 1) for e in events))
+        self.assertFalse(any(e[0] == 'phase_event' and e[2][:2] == ('status', 1) for e in events))
 
-    def test_two_pass_real_subprocess_protocol(self):
+    def test_parallel_real_subprocess_protocol(self):
         # Mimics BT headless: --exec_dirs for the first folder, then one folder per stdin line until "exit".
         script = '''
 import json, os, sys
@@ -437,14 +405,16 @@ while True:
             return [sys.executable, '-u', '-c', script, config, '--exec_dirs', str(chapter)], self.root, None
         events = []
         with patch('queue_worker.translator_command', side_effect=command):
-            run_jobs(self.jobs, dict(bt_path='installed', bt_config=str(self.config), bt_workflow='two_pass'),
+            run_jobs(self.jobs, dict(bt_path='installed', bt_config=str(self.config), bt_workflow='parallel'),
                      '', True, threading.Event(), events.append)
-        self.assertEqual([e[2] for e in events if e[0] == 'status'],
-                         ['running', 'prepared', 'running', 'prepared', 'running', 'done', 'running', 'done'])
+        final = [(e[1], e[2][2]) for e in events if e[0] == 'phase_event' and e[2][0] == 'status' and e[2][2] != 'running']
+        self.assertEqual(sorted(final), [('prepare', 'prepared')] * 2 + [('translate', 'done')] * 2)
         records = [json.loads(line) for line in (self.root / 'processes.jsonl').read_text().splitlines()]
-        self.assertEqual(records[0], records[1])
-        self.assertEqual(records[2], records[3])
-        self.assertNotEqual(records[0][1], records[2][1])
+        # Each phase keeps one process across chapters, and the two phases use different processes.
+        pids = {phase: {pid for name, pid in records if name == phase} for phase in ('prepare', 'translate')}
+        self.assertEqual(sorted(name for name, _ in records), ['prepare', 'prepare', 'translate', 'translate'])
+        self.assertEqual([len(values) for values in pids.values()], [1, 1])
+        self.assertNotEqual(pids['prepare'], pids['translate'])
 
 
 if __name__ == '__main__':

@@ -14,7 +14,6 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
-from ui_language import tr
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -41,21 +40,6 @@ def chapter_range(name):
 
 def folder_kind(name):
     return "merged" if chapter_range(name) is not None else "chapter"
-
-
-def aggregate_output(selected):
-    """Validate non-overlapping inputs before deriving the merged folder name."""
-    parent = Path(selected[0][0]).parent.resolve()
-    end = None
-    for path, name, start in selected:
-        span = chapter_range(name)
-        last = span[1] if span else start
-        if Path(path).parent.resolve() != parent:
-            raise ValueError(tr("整合時請只選擇同一系列的章節"))
-        if last < start or (end is not None and start <= end):
-            raise ValueError(tr("章節範圍重疊或順序錯誤：{0}。請只選擇不重疊的來源章節。").format(name))
-        end = last
-    return parent / f"Chapter {selected[0][2]}-{end}"
 
 
 def image_files(folder):
@@ -118,14 +102,14 @@ def translation_status(chapter_folder, *, source_images=None):
         result = next((child for child in Path(chapter_folder).iterdir()
                        if child.name.casefold() == "result" and child.is_dir()), result)
     if not result.is_dir() or is_link_or_junction(result):
-        return tr("未翻譯"), []
+        return "未翻譯", []
     images = image_files(result)
     if images:
         sources = image_files(chapter_folder) if source_images is None else source_images
         images = newest_per_page(images, sources)
         if not translations_complete(sources, images):
-            return tr("部分翻譯"), images
-    return (tr("可匯出") if images else tr("結果為空")), images
+            return "部分翻譯", images
+    return ("可匯出" if images else "結果為空"), images
 
 
 def updated_at(folder, images):
@@ -177,11 +161,6 @@ def format_size(size):
         value /= 1024
 
 
-def summarize_names(names):
-    preview = ", ".join(names[:10])
-    return preview if len(names) <= 10 else tr("{0}\n…共 {1} 個章節").format(preview, len(names))
-
-
 def is_link_or_junction(path):
     info = path.stat(follow_symlinks=False) if isinstance(path, os.DirEntry) else Path(path).lstat()
     return bool(stat.S_ISLNK(info.st_mode)
@@ -190,9 +169,9 @@ def is_link_or_junction(path):
 
 def _check_cleanup_path(path, root):
     if is_link_or_junction(path):
-        raise ValueError(tr("{0}: 不清理符號連結").format(path))
+        raise ValueError("{0}: 不清理符號連結".format(path))
     if not path.resolve().is_relative_to(root):
-        raise ValueError(tr("不允許刪除系列目錄外或符號連結資料夾"))
+        raise ValueError("不允許刪除系列目錄外或符號連結資料夾")
 
 
 def delete_manga_folder(folder, root):
@@ -200,7 +179,7 @@ def delete_manga_folder(folder, root):
     root = Path(root).resolve()
     folder = Path(os.path.abspath(folder))
     if folder == root or not folder.is_relative_to(root):
-        raise ValueError(tr("只能刪除漫畫路徑內的系列或章節，不能刪除漫畫根目錄"))
+        raise ValueError("只能刪除漫畫路徑內的系列或章節，不能刪除漫畫根目錄")
     current = folder
     while True:
         _check_cleanup_path(current, root)
@@ -208,7 +187,7 @@ def delete_manga_folder(folder, root):
             break
         current = current.parent
     if not folder.is_dir():
-        raise ValueError(tr("來源不是資料夾"))
+        raise ValueError("來源不是資料夾")
 
     def fail(error):
         raise error
@@ -224,11 +203,11 @@ def delete_manga_folder(folder, root):
 def validate_cleanup_export(chapter, komga_root, state):
     """Require a complete, unchanged export before removing preprocessing data."""
     if not komga_root:
-        raise ValueError(tr("請先匯出並驗證 CBZ，再清理前處理資料"))
+        raise ValueError("請先匯出並驗證 CBZ，再清理前處理資料")
     chapter, komga_root = Path(chapter), Path(komga_root).resolve()
     status, images = translation_status(chapter)
-    if status != tr("可匯出"):
-        raise ValueError(tr("尚未完整翻譯，保留前處理資料"))
+    if status != "可匯出":
+        raise ValueError("尚未完整翻譯，保留前處理資料")
     archive = output_path_for(komga_root, chapter.parent, chapter)
     record = state.get(f"{chapter.parent.name}/{chapter.name}", {})
     if (not isinstance(record, dict) or not isinstance(record.get("source"), str)
@@ -236,14 +215,14 @@ def validate_cleanup_export(chapter, komga_root, state):
             or Path(record["source"]).resolve() != images[0].parent.resolve()
             or Path(record["output"]).resolve() != archive.resolve()
             or record.get("fingerprint") != source_fingerprint(images)["fingerprint"]):
-        raise ValueError(tr("未找到相符的匯出紀錄，保留前處理資料"))
+        raise ValueError("未找到相符的匯出紀錄，保留前處理資料")
     _check_cleanup_path(archive, komga_root)
     info = archive.stat()
     archive_stat = [info.st_size, info.st_mtime_ns]
     if record.get("outputStat") != archive_stat:
-        raise ValueError(tr("CBZ 已變更，請重新匯出後再清理"))
+        raise ValueError("CBZ 已變更，請重新匯出後再清理")
     if any(source.stat().st_mtime_ns > info.st_mtime_ns for source in image_files(chapter)):
-        raise ValueError(tr("來源或前處理資料已更新，請重新匯出後再清理"))
+        raise ValueError("來源或前處理資料已更新，請重新匯出後再清理")
     def fail(error):
         raise error
 
@@ -256,12 +235,12 @@ def validate_cleanup_export(chapter, komga_root, state):
                 candidate = Path(current) / name
                 _check_cleanup_path(candidate, chapter.resolve())
                 if candidate.stat().st_mtime_ns > info.st_mtime_ns:
-                    raise ValueError(tr("來源或前處理資料已更新，請重新匯出後再清理"))
+                    raise ValueError("來源或前處理資料已更新，請重新匯出後再清理")
     validate_cbz(archive, images, record.get("webp", False))
     current = archive.stat()
     if ([current.st_size, current.st_mtime_ns] != archive_stat
             or source_fingerprint(images)["fingerprint"] != record["fingerprint"]):
-        raise ValueError(tr("匯出資料在檢查期間變更，已停止清理"))
+        raise ValueError("匯出資料在檢查期間變更，已停止清理")
     return info.st_mtime_ns
 
 
@@ -347,7 +326,7 @@ def chapter_export_verified(chapter, komga_root, state):
             return
     if isinstance(record, dict) and "originalFingerprint" in record:
         # Source or result changed since export; mtime checks below can tie within one timestamp tick.
-        raise ValueError(tr("來源或前處理資料已更新，請重新匯出後再清理"))
+        raise ValueError("來源或前處理資料已更新，請重新匯出後再清理")
     validate_cleanup_export(chapter, komga_root, state)  # Exports recorded before originalFingerprint existed.
 
 
@@ -356,7 +335,7 @@ def remove_completed_series(series, komga_root, root):
     series = Path(series)
     state = load_json(Path(komga_root) / ".comic-sorting-state.json", {}, strict=True)
     if image_files(series):
-        raise ValueError(tr("作品資料夾內有不屬於章節的圖片，保留作品"))
+        raise ValueError("作品資料夾內有不屬於章節的圖片，保留作品")
     chapters = []
     for folder in sorted(series.iterdir()):
         if not folder.is_dir() or folder.name.startswith("."):
@@ -365,45 +344,20 @@ def remove_completed_series(series, komga_root, root):
         if image_files(folder) or any(child.is_dir() and child.name.casefold() == "result" for child in folder.iterdir()):
             if chapter_number(folder.name) is None:
                 # The library never lists it as a chapter, so it can never be exported: say so plainly.
-                raise ValueError(tr("{0} 不是章節資料夾（名稱沒有數字），保留作品").format(folder.name))
+                raise ValueError("{0} 不是章節資料夾（名稱沒有數字），保留作品".format(folder.name))
             chapters.append(folder)
     if not chapters:
-        raise ValueError(tr("作品資料夾內沒有章節，保留作品"))
+        raise ValueError("作品資料夾內沒有章節，保留作品")
     for chapter in chapters:
         try:
             chapter_export_verified(chapter, komga_root, state)
         except (OSError, ValueError, zipfile.BadZipFile) as error:
-            raise ValueError(tr("{0} 尚未完成匯出驗證，保留作品：{1}").format(chapter.name, error)) from error
+            raise ValueError("{0} 尚未完成匯出驗證，保留作品：{1}".format(chapter.name, error)) from error
     if os.path.abspath(series.parent) != os.path.abspath(root):
-        raise ValueError(tr("只能刪除漫畫路徑內的系列或章節，不能刪除漫畫根目錄"))
+        raise ValueError("只能刪除漫畫路徑內的系列或章節，不能刪除漫畫根目錄")
     # Callers pass a direct child of root; rebuild it on the resolved root so 8.3 short names still match.
     delete_manga_folder(Path(root).resolve() / series.name, root)
     return len(chapters)
-
-
-def remove_aggregated_folders(chapters, start_idx, end_idx, output, keep_last=True):
-    output = Path(output)
-    output_resolved = output.resolve()
-    parent = output.parent.resolve()
-    selected = [Path(item[0]) for item in chapters[start_idx:end_idx + 1]]
-    removed = []
-    errors = []
-    for folder in selected[:-1] if keep_last else selected:
-        try:
-            resolved = folder.resolve()
-            if resolved == output_resolved:
-                continue
-            if resolved.parent != parent or folder.is_symlink():
-                raise ValueError(tr("不允許刪除系列目錄外或符號連結資料夾"))
-            if not folder.exists():
-                continue
-            if not folder.is_dir():
-                raise ValueError(tr("來源不是資料夾"))
-            shutil.rmtree(folder)
-            removed.append(folder.name)
-        except (OSError, ValueError) as error:
-            errors.append(f"{folder}: {error}")
-    return removed, errors
 
 
 def source_fingerprint(images):
@@ -433,7 +387,7 @@ def cbz_names(images, webp=False):
     names = [f"{path.stem}.webp" if webp and path.suffix.casefold() in WEBP_SOURCES else path.name
              for path in images]
     if len({name.casefold() for name in names}) != len(names):
-        raise ValueError(tr("轉成 WebP 後頁面名稱重複，請改名後再匯出"))
+        raise ValueError("轉成 WebP 後頁面名稱重複，請改名後再匯出")
     return names
 
 
@@ -453,12 +407,12 @@ def validate_cbz(archive, expected_images, webp=False):
     with zipfile.ZipFile(archive, "r") as cbz:
         names = cbz.namelist()
         if cbz.testzip() is not None:
-            raise ValueError(tr("CBZ 內容損壞"))
+            raise ValueError("CBZ 內容損壞")
     if names != expected:
-        raise ValueError(tr("CBZ 圖片數量、順序或名稱不符"))
+        raise ValueError("CBZ 圖片數量、順序或名稱不符")
     if any(Path(name).name != name or Path(name).suffix.casefold() not in IMAGE_EXTENSIONS
            for name in names):
-        raise ValueError(tr("CBZ 含有子資料夾或非圖片檔案"))
+        raise ValueError("CBZ 含有子資料夾或非圖片檔案")
 
 
 def _replace_file(source, target):
@@ -506,7 +460,7 @@ def load_json(path, default, *, strict=False):
         return default
     except (OSError, ValueError):
         if strict:
-            raise ValueError(tr("無法讀取 JSON：{0}。請檢查權限與內容，或還原備份後再試；原檔未變更。").format(path)) from None
+            raise ValueError("無法讀取 JSON：{0}。請檢查權限與內容，或還原備份後再試；原檔未變更。".format(path)) from None
         return default
 
 
@@ -528,9 +482,9 @@ def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=
                    progress=None, webp=False):
     chapter_path, komga_root = Path(chapter_path).resolve(), Path(komga_root).resolve()
     if chapter_path.is_relative_to(komga_root) or komga_root.is_relative_to(chapter_path):
-        raise ValueError(tr("匯出與漫畫路徑不可互相包含"))
+        raise ValueError("匯出與漫畫路徑不可互相包含")
     status, images = translation_status(chapter_path)
-    if status != tr("可匯出"):
+    if status != "可匯出":
         raise ValueError(status)
     output = output_path_for(komga_root, series_path, chapter_path)
     key = f"{Path(series_path).name}/{Path(chapter_path).name}"
@@ -542,7 +496,7 @@ def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=
         previous = {}
     source = images[0].parent.resolve()
     if previous.get("source") and Path(previous["source"]).resolve() != source:
-        raise ValueError(tr("輸出已屬於其他來源，請改用不同的 Komga 路徑或系列名稱：{0}").format(output))
+        raise ValueError("輸出已屬於其他來源，請改用不同的 Komga 路徑或系列名稱：{0}".format(output))
     if (skip_unchanged and output.is_file() and previous.get("fingerprint") == fingerprint["fingerprint"]
             and previous.get("webp", False) == webp):
         info = output.stat()
@@ -640,7 +594,7 @@ def _chapter_inventory(chapter, directories, files, modified):
             except OSError:
                 if role:
                     raise
-    status = (tr('可匯出') if translations_complete(sources, translated) else tr('部分翻譯')) if translated else tr('結果為空') if result else tr('未翻譯')
+    status = ('可匯出' if translations_complete(sources, translated) else '部分翻譯') if translated else '結果為空' if result else '未翻譯'
     return sources, translated, status, total, latest['result' if result else 'source']
 
 
@@ -662,15 +616,15 @@ def scan_folder_data(base, progress=None):
         folders.append((folder_path, folder_name, number))
         sources, translated, status, size, latest = _chapter_inventory(chapter, directories, files, modified)
         page_counts[chapter] = len(sources)
-        if status == tr("可匯出"):
-            detail = tr("{0} 張翻譯圖片｜可匯出").format(len(translated))
+        if status == "可匯出":
+            detail = "{0} 張翻譯圖片｜可匯出".format(len(translated))
             ready_chapters.add(chapter)
-        elif status == tr("結果為空"):
-            detail = tr("結果資料夾為空")
-        elif status == tr("部分翻譯"):
-            detail = tr("{0} 張翻譯圖片｜部分翻譯").format(len(translated))
+        elif status == "結果為空":
+            detail = "結果資料夾為空"
+        elif status == "部分翻譯":
+            detail = "{0} 張翻譯圖片｜部分翻譯".format(len(translated))
         else:
-            detail = tr("{0} 張圖片｜未翻譯").format(len(sources))
+            detail = "{0} 張圖片｜未翻譯".format(len(sources))
         chapter_updates[chapter] = latest
         chapter_sizes[chapter] = size
         details[chapter] = detail
@@ -684,49 +638,3 @@ def scan_folder_data(base, progress=None):
         chapters.sort(key=lambda item: (item[2], natural_sort_key(item[1])))
     return (folders, series_groups, chapter_updates, chapter_sizes,
             ready_chapters, details, page_counts)
-
-
-def aggregate_folders(chapters, start_idx, end_idx, progress=None):
-    selected = chapters[start_idx:end_idx + 1]
-    output = aggregate_output(selected)
-    if len(selected) == 1 and Path(selected[0][0]).resolve() == output:
-        return output
-    sources = []
-    for folder_path, _, _ in selected:
-        images = image_files(folder_path)
-        if not images:
-            raise ValueError(tr("來源沒有可整合的圖片：{0}").format(folder_path))
-        sources.extend(images)
-    temporary = output.with_name(f".{output.name}.tmp")
-    backup = output.with_name(f".{output.name}.backup")
-    if temporary.exists():
-        shutil.rmtree(temporary)
-    if backup.exists():
-        if output.exists():
-            shutil.rmtree(backup)
-        else:
-            os.replace(backup, output)
-    if output.exists() and not output.is_dir():
-        raise ValueError(tr("輸出路徑不是資料夾：{0}").format(output))
-    temporary.mkdir()
-    try:
-        for index, source in enumerate(sources, 1):
-            shutil.copy2(source, temporary / f"{index}{source.suffix}")
-            if progress:
-                progress(index, len(sources))
-        if output.exists():
-            os.replace(output, backup)
-        os.replace(temporary, output)
-    except Exception:
-        if temporary.exists():
-            shutil.rmtree(temporary)
-        if backup.exists() and not output.exists():
-            os.replace(backup, output)
-        raise
-    if backup.exists():
-        try:
-            shutil.rmtree(backup)
-        except OSError:
-            pass
-    return output
-

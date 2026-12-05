@@ -19,7 +19,6 @@ from tkinter import filedialog, messagebox, ttk
 
 from app_logging import log_path, logger, redact
 from ntfy_notifications import NoRedirect
-from ui_language import tr
 from ui_theme import px
 
 API = 'https://storage.googleapis.com'
@@ -38,13 +37,13 @@ class Cancelled(Exception):
 def validate_settings(settings):
     bucket = str(settings.get('bucket', '')).strip()
     if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]', bucket) or '..' in bucket:
-        raise ValueError(tr('Bucket 名稱只能包含小寫英文字母、數字、點、底線或連字號'))
+        raise ValueError('Bucket 名稱只能包含小寫英文字母、數字、點、底線或連字號')
     prefix = str(settings.get('prefix', '')).strip().strip('/')
     if prefix and ('\\' in prefix or any(part in ('', '.', '..') for part in prefix.split('/'))):
-        raise ValueError(tr('前綴不可包含反斜線、空白段落或 ..'))
+        raise ValueError('前綴不可包含反斜線、空白段落或 ..')
     source = Path(str(settings.get('source', '')).strip())
     if not str(source).strip() or not source.is_dir():
-        raise ValueError(tr('本機來源資料夾不存在'))
+        raise ValueError('本機來源資料夾不存在')
     return dict(bucket=bucket, prefix=prefix, source=source, delete=settings.get('delete') is True)
 
 
@@ -67,15 +66,15 @@ class GcloudToken:
             return self.token
         gcloud = find_gcloud()
         if not gcloud:
-            raise UploadError(tr('找不到 gcloud CLI；請安裝 Google Cloud SDK 並執行 gcloud auth login'))
+            raise UploadError('找不到 gcloud CLI；請安裝 Google Cloud SDK 並執行 gcloud auth login')
         try:
             result = subprocess.run([gcloud, 'auth', 'print-access-token'], capture_output=True, text=True,
                                     timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise UploadError(tr('無法執行 gcloud：{0}').format(error)) from error
+            raise UploadError('無法執行 gcloud：{0}'.format(error)) from error
         token = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ''
         if result.returncode or not token:
-            raise UploadError(tr('gcloud 授權失敗，請執行 gcloud auth login：{0}').format(redact(result.stderr.strip()[-300:])))
+            raise UploadError('gcloud 授權失敗，請執行 gcloud auth login：{0}'.format(redact(result.stderr.strip()[-300:])))
         self.token, self.created = token, time.monotonic()
         return token
 
@@ -122,11 +121,11 @@ class GcsClient:
                     detail = json.loads(body)['error']['message']
                 except (ValueError, KeyError, TypeError):
                     detail = body.decode('utf-8', 'replace')[:200]
-                hint = {401: tr('授權失效'), 403: tr('帳號沒有此 bucket 的權限'),
-                        404: tr('找不到 bucket 或物件')}.get(error.code, '')
+                hint = {401: '授權失效', 403: '帳號沒有此 bucket 的權限',
+                        404: '找不到 bucket 或物件'}.get(error.code, '')
                 raise UploadError(f'HTTP {error.code} {hint} {redact(detail)}'.strip()) from error
             except (TimeoutError, URLError, OSError) as error:
-                raise UploadError(tr('網路連線失敗：{0}').format(error)) from error
+                raise UploadError('網路連線失敗：{0}'.format(error)) from error
 
     def list(self, bucket, prefix):
         objects, page = {}, None
@@ -149,7 +148,7 @@ class GcsClient:
             {'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Length': str(size)})
         session = headers.get('Location')
         if not session:
-            raise UploadError(tr('雲端未回傳上傳工作階段'))
+            raise UploadError('雲端未回傳上傳工作階段')
         with open(path, 'rb') as file:
             reader = HashingReader(file, stop)
             _, body = self.call('PUT', session, reader, {'Content-Length': str(size)}, timeout=120)
@@ -164,7 +163,7 @@ def upload_verified(config, path, name, stop, client=None):
     size = path.stat().st_size
     sent, result = (client or GcsClient(_token)).upload(config['bucket'], name, path, size, stop)
     if result.get('md5Hash') != sent or int(result.get('size', -1)) != size:
-        raise UploadError(tr('上傳後 MD5 或大小與雲端不一致'))
+        raise UploadError('上傳後 MD5 或大小與雲端不一致')
 
 
 def object_name(prefix, relative):
@@ -209,18 +208,18 @@ def run(config, client, dry_run, stop, report, now=None, only=None):
     source, bucket, prefix = config['source'], config['bucket'], config['prefix']
     files, recent = scan(source, time.time() if now is None else now, only)
     summary = dict(total=len(files), recent=recent, uploaded=0, same=0, deleted=0, kept=0, failed=0, folders=0)
-    report('log', tr('{0} 個檔案可處理，{1} 個 30 分鐘內有修改，暫不上傳').format(len(files), recent))
+    report('log', '{0} 個檔案可處理，{1} 個 30 分鐘內有修改，暫不上傳'.format(len(files), recent))
     try:
         remote = client.list(bucket, prefix)
     except UploadError as error:
         if not dry_run:
             raise
         remote = {}
-        report('log', tr('試跑：無法讀取雲端清單（{0}），假設全部需要上傳').format(error))
+        report('log', '試跑：無法讀取雲端清單（{0}），假設全部需要上傳'.format(error))
     deleted = []
     for index, (path, stat) in enumerate(files, 1):
         if stop.is_set():
-            report('log', tr('已停止'))
+            report('log', '已停止')
             break
         name = object_name(prefix, path.relative_to(source))
         try:
@@ -228,34 +227,34 @@ def run(config, client, dry_run, stop, report, now=None, only=None):
             same = (existing and existing['size'] == stat.st_size and existing['md5']
                     and md5_base64(path, stop) == existing['md5'])
             if dry_run:
-                action = tr('雲端已相同，略過上傳') if same else tr('會上傳')
-                report('log', f'{action}{tr("並刪除本機檔案") if config["delete"] else ""}: {name}')
+                action = '雲端已相同，略過上傳' if same else '會上傳'
+                report('log', f'{action}{"並刪除本機檔案" if config["delete"] else ""}: {name}')
                 summary['same' if same else 'uploaded'] += 1
             else:
                 if same:
                     summary['same'] += 1
-                    report('log', tr('雲端已相同，略過上傳：{0}').format(name))
+                    report('log', '雲端已相同，略過上傳：{0}'.format(name))
                 else:
                     sent, result = client.upload(bucket, name, path, stat.st_size, stop)
                     if result.get('md5Hash') != sent or int(result.get('size', -1)) != stat.st_size:
-                        raise UploadError(tr('上傳後 MD5 或大小與雲端不一致'))
+                        raise UploadError('上傳後 MD5 或大小與雲端不一致')
                     summary['uploaded'] += 1
-                    report('log', tr('已上傳並驗證：{0}').format(name))
+                    report('log', '已上傳並驗證：{0}'.format(name))
                 if config['delete']:
                     after = path.stat()
                     if (after.st_size, after.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
                         summary['kept'] += 1
-                        report('log', tr('上傳期間檔案有變更，保留本機檔案：{0}').format(name))
+                        report('log', '上傳期間檔案有變更，保留本機檔案：{0}'.format(name))
                     else:
                         path.unlink()
                         deleted.append(path)
                         summary['deleted'] += 1
         except Cancelled:
-            report('log', tr('已停止'))
+            report('log', '已停止')
             break
         except (UploadError, OSError, ValueError) as error:
             summary['failed'] += 1
-            report('log', tr('失敗，保留本機檔案，下次重試：{0}：{1}').format(name, error))
+            report('log', '失敗，保留本機檔案，下次重試：{0}：{1}'.format(name, error))
         report('progress', index, len(files))
     summary['folders'] = remove_empty_parents(deleted, source)
     return summary
@@ -269,30 +268,30 @@ class GcsUploadPanel:
         self.source = tk.StringVar(value=settings.get('gcs_source', 'D:\\Komga'))
         self.delete = tk.BooleanVar(value=settings.get('gcs_delete_after') is not False)
         self.auto = tk.BooleanVar(value=settings.get('gcs_auto_upload') is True)
-        self.status = tk.StringVar(value=tr('尚未上傳'))
+        self.status = tk.StringVar(value='尚未上傳')
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.worker = None
-        box = ttk.LabelFrame(parent, text=tr('雲端上傳（Google Cloud Storage）'), padding=px(8))
+        box = ttk.LabelFrame(parent, text='雲端上傳（Google Cloud Storage）', padding=px(8))
         box.pack(fill='both', expand=True, padx=px(10), pady=px(6))
-        for text, variable in ((tr('Bucket 名稱'), self.bucket), (tr('前綴（選填）'), self.prefix),
-                               (tr('本機來源資料夾'), self.source)):
+        for text, variable in (('Bucket 名稱', self.bucket), ('前綴（選填）', self.prefix),
+                               ('本機來源資料夾', self.source)):
             row = ttk.Frame(box)
             row.pack(fill='x', pady=px(2))
             ttk.Label(row, text=text, width=18).pack(side='left')
             ttk.Entry(row, textvariable=variable).pack(side='left', fill='x', expand=True)
             if variable is self.source:
-                ttk.Button(row, text=tr('瀏覽'), command=self.browse).pack(side='left', padx=px(6, 0))
-        ttk.Checkbutton(box, text=tr('上傳並驗證成功後刪除本機檔案'), variable=self.delete,
+                ttk.Button(row, text='瀏覽', command=self.browse).pack(side='left', padx=px(6, 0))
+        ttk.Checkbutton(box, text='上傳並驗證成功後刪除本機檔案', variable=self.delete,
                         command=self.save).pack(anchor='w', pady=px(2))
-        ttk.Checkbutton(box, text=tr('佇列匯出後立即上傳，驗證成功才清理快取與 result'), variable=self.auto,
+        ttk.Checkbutton(box, text='佇列匯出後立即上傳，驗證成功才清理快取與 result', variable=self.auto,
                         command=self.save).pack(anchor='w', pady=px(2))
         files = ttk.Frame(box)
         files.pack(fill='both', expand=True, pady=px(4, 0))
         self.files = ttk.Treeview(files, columns=('size', 'status'), height=8, selectmode='extended')
-        self.files.heading('#0', text=tr('檔案'))
-        self.files.heading('size', text=tr('大小'))
-        self.files.heading('status', text=tr('狀態'))
+        self.files.heading('#0', text='檔案')
+        self.files.heading('size', text='大小')
+        self.files.heading('status', text='狀態')
         self.files.column('size', width=px(90), stretch=False, anchor='e')
         self.files.column('status', width=px(170), stretch=False)
         scroll = ttk.Scrollbar(files, orient='vertical', command=self.files.yview)
@@ -302,15 +301,15 @@ class GcsUploadPanel:
         self.files.bind('<<TreeviewSelect>>', lambda _event: self.update_buttons())
         row = ttk.Frame(box)
         row.pack(fill='x', pady=px(4))
-        self.buttons = [ttk.Button(row, text=tr('儲存設定'), command=self.save),
-                        ttk.Button(row, text=tr('重新整理清單'), command=self.refresh),
-                        ttk.Button(row, text=tr('試跑（不上傳）'), command=lambda: self.start(True, self.selected())),
-                        ttk.Button(row, text=tr('上傳選取'), command=lambda: self.start(False, self.selected())),
-                        ttk.Button(row, text=tr('全部上傳'), command=lambda: self.start(False))]
+        self.buttons = [ttk.Button(row, text='儲存設定', command=self.save),
+                        ttk.Button(row, text='重新整理清單', command=self.refresh),
+                        ttk.Button(row, text='試跑（不上傳）', command=lambda: self.start(True, self.selected())),
+                        ttk.Button(row, text='上傳選取', command=lambda: self.start(False, self.selected())),
+                        ttk.Button(row, text='全部上傳', command=lambda: self.start(False))]
         self.upload_selected_button = self.buttons[3]
         for button in self.buttons:
             button.pack(side='left', padx=px(0, 6))
-        self.stop_button = ttk.Button(row, text=tr('停止'), command=self.stop.set, state='disabled')
+        self.stop_button = ttk.Button(row, text='停止', command=self.stop.set, state='disabled')
         self.stop_button.pack(side='left')
         self.update_buttons()
         self.progress = ttk.Progressbar(box, mode='determinate')
@@ -350,7 +349,7 @@ class GcsUploadPanel:
             for path in paths:
                 stat = path.stat()
                 relative = path.relative_to(source).as_posix()
-                status = tr('30 分鐘內修改，暫不上傳') if now - stat.st_mtime < STALE_SECONDS else tr('可上傳')
+                status = '30 分鐘內修改，暫不上傳' if now - stat.st_mtime < STALE_SECONDS else '可上傳'
                 self.files.insert('', 'end', iid=relative, text=relative,
                                   values=(f'{stat.st_size / 1048576:,.1f} MB', status))
         except OSError as error:
@@ -370,7 +369,7 @@ class GcsUploadPanel:
 
     def save(self):
         if self.app.save_settings():
-            self.status.set(tr('雲端上傳設定已儲存'))
+            self.status.set('雲端上傳設定已儲存')
             return True
         return False
 
@@ -385,9 +384,9 @@ class GcsUploadPanel:
             return
         if not self.save():
             return
-        scope = tr('全部檔案') if only is None else tr('選取的 {0} 個檔案').format(len(only))
+        scope = '全部檔案' if only is None else '選取的 {0} 個檔案'.format(len(only))
         if not dry_run and config['delete'] and not messagebox.askyesno(
-                tr('雲端上傳'), tr('{0}：上傳並驗證 MD5 一致後，會刪除本機檔案（雲端檔案不會被刪除）。繼續？').format(scope)):
+                '雲端上傳', '{0}：上傳並驗證 MD5 一致後，會刪除本機檔案（雲端檔案不會被刪除）。繼續？'.format(scope)):
             return
         self.stop.clear()
         self.log.configure(state='normal')
@@ -397,7 +396,7 @@ class GcsUploadPanel:
         for button in self.buttons:
             button.configure(state='disabled')
         self.stop_button.configure(state='normal')
-        self.status.set(tr('試跑中…') if dry_run else tr('上傳中…'))
+        self.status.set('試跑中…' if dry_run else '上傳中…')
         self.worker = threading.Thread(target=self.work, args=(config, dry_run, only), daemon=True)
         self.worker.start()
         self.app.root.after(100, self.poll)
@@ -437,11 +436,11 @@ class GcsUploadPanel:
             else:
                 if kind == 'done':
                     s, dry_run, path = values
-                    text = (tr('試跑完成：會上傳 {0}、已相同 {1}；紀錄：{2}').format(s['uploaded'], s['same'], path) if dry_run else
-                            tr('上傳完成：上傳 {0}、已相同 {1}、刪除 {2}、失敗 {3}；紀錄：{4}').format(
+                    text = ('試跑完成：會上傳 {0}、已相同 {1}；紀錄：{2}'.format(s['uploaded'], s['same'], path) if dry_run else
+                            '上傳完成：上傳 {0}、已相同 {1}、刪除 {2}、失敗 {3}；紀錄：{4}'.format(
                                 s['uploaded'], s['same'], s['deleted'], s['failed'], path))
                 else:
-                    text = 'GCS_ERROR: ' + tr('上傳中止：{0}；紀錄：{1}').format(*values)
+                    text = 'GCS_ERROR: ' + '上傳中止：{0}；紀錄：{1}'.format(*values)
                 self.status.set(text)
                 self.worker = None
                 self.stop_button.configure(state='disabled')

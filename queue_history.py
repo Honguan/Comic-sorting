@@ -9,7 +9,6 @@ from tkinter import font as tkfont, messagebox, ttk
 
 from queue_worker import BT_STAGES
 from queue_errors import error_details, error_info
-from ui_language import tr
 from ui_theme import px
 
 def elapsed_text(seconds):
@@ -41,9 +40,9 @@ def iter_runs(path, keyword='', start='', end='', *, limit=-1, offset=0):
         if end:
             date.fromisoformat(end)
     except ValueError as error:
-        raise ValueError(tr("日期請使用 YYYY-MM-DD 格式")) from error
+        raise ValueError("日期請使用 YYYY-MM-DD 格式") from error
     if start and end and end < start:
-        raise ValueError(tr("結束日期不可早於開始日期"))
+        raise ValueError("結束日期不可早於開始日期")
     if not Path(path).exists():
         return
     clauses, values = [], []
@@ -80,7 +79,7 @@ def history_totals(path):
 class HistoryWindow(tk.Toplevel):
     def __init__(self, parent, path, actions, statuses):
         super().__init__(parent)
-        self.title(tr("歷史紀錄"))
+        self.title("歷史紀錄")
         self.geometry(f"{px(1200)}x{px(700)}")
         self.minsize(px(820), px(480))
         self.path, self.actions, self.statuses = path, actions, statuses
@@ -93,48 +92,48 @@ class HistoryWindow(tk.Toplevel):
         filters.pack(fill='x')
         search = ttk.Frame(self, padding=px(8, 8, 8, 0))
         search.pack(fill='x', before=filters)
-        ttk.Label(search, text=tr("漫畫名稱／路徑")).pack(side='left')
+        ttk.Label(search, text="漫畫名稱／路徑").pack(side='left')
         entry = ttk.Entry(search, textvariable=self.keyword)
         entry.pack(side='left', fill='x', expand=True, padx=px(8, 0))
         entry.bind('<Return>', lambda _event: self.refresh())
-        for label, variable, width in ((tr("開始日期"), self.start, 12), (tr("結束日期"), self.end, 12)):
+        for label, variable, width in (("開始日期", self.start, 12), ("結束日期", self.end, 12)):
             ttk.Label(filters, text=label).pack(side='left')
             entry = ttk.Entry(filters, textvariable=variable, width=width)
             entry.pack(side='left', padx=px(4, 8))
             entry.bind('<Return>', lambda _event: self.refresh())
-        ttk.Button(filters, text=tr("查詢／重新整理"), command=self.refresh).pack(side='left')
-        self.previous = ttk.Button(filters, text=tr('上一頁'), command=lambda: self.change_page(-1))
+        ttk.Button(filters, text="查詢／重新整理", command=self.refresh).pack(side='left')
+        self.previous = ttk.Button(filters, text='上一頁', command=lambda: self.change_page(-1))
         self.previous.pack(side='left', padx=px(8, 2))
-        self.next = ttk.Button(filters, text=tr('下一頁'), command=lambda: self.change_page(1))
+        self.next = ttk.Button(filters, text='下一頁', command=lambda: self.change_page(1))
         self.next.pack(side='left')
         self.note = tk.StringVar()
         note = ttk.Label(self, textvariable=self.note, padding=px(8, 0), wraplength=px(780))
         note.pack(fill='x')
         note.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(px(100), event.width - px(16))))
-        self.totals = ttk.LabelFrame(self, text=tr('全部歷史總累計'), padding=px(8))
+        self.totals = ttk.LabelFrame(self, text='全部歷史總累計', padding=px(8))
         self.totals.pack(side='bottom', fill='x', padx=px(8), pady=px(0, 8))
         summary = ttk.Frame(self.totals)
         summary.pack(fill='x', pady=px(0, 6))
         self.total_counts = {}
         for index, (key, label) in enumerate((('runs', '佇列批數'), ('jobs', '完成數'), ('elapsed', '累計耗時'))):
-            ttk.Label(summary, text=tr(label)).grid(row=0, column=index * 2, padx=px(0, 6))
+            ttk.Label(summary, text=label).grid(row=0, column=index * 2, padx=px(0, 6))
             variable = tk.StringVar()
             self.total_counts[key] = variable
             ttk.Entry(summary, textvariable=variable, state='readonly', width=14).grid(row=0, column=index * 2 + 1, sticky='ew', padx=px(0, 12))
             summary.columnconfigure(index * 2 + 1, weight=1)
-        note = ttk.Label(self.totals, text=tr("耗時為各批次加總，可能重疊。"), wraplength=px(780))
+        note = ttk.Label(self.totals, text="耗時為各批次加總，可能重疊。", wraplength=px(780))
         note.pack(fill='x')
         panes = ttk.Panedwindow(self, orient='vertical')
         panes.pack(fill='both', expand=True, padx=px(8), pady=px(8))
-        listing = ttk.LabelFrame(panes, text=tr('執行紀錄'), padding=px(4))
-        detail = ttk.LabelFrame(panes, text=tr('選取項目明細'), padding=px(4))
+        listing = ttk.LabelFrame(panes, text='執行紀錄', padding=px(4))
+        detail = ttk.LabelFrame(panes, text='選取項目明細', padding=px(4))
         panes.add(listing, weight=1)
         panes.add(detail, weight=1)
         columns = ('end', 'status', 'jobs', 'elapsed', 'error_reason')
         self.tree = ttk.Treeview(listing, columns=columns, show='tree headings', selectmode='browse', height=8)
-        self.tree.heading('#0', text=tr("開始時間／資料夾"))
+        self.tree.heading('#0', text="開始時間／資料夾")
         self.tree.column('#0', width=px(320), minwidth=px(160))
-        for key, title, width in zip(columns, (tr("完成時間"), tr("狀態"), tr("完成數"), tr("耗時"), tr("錯誤原因")),
+        for key, title, width in zip(columns, ("完成時間", "狀態", "完成數", "耗時", "錯誤原因"),
                                      (160, 100, 65, 90, 220)):
             self.tree.heading(key, text=title)
             self.tree.column(key, width=px(width), minwidth=px(40), stretch=False)
@@ -150,11 +149,11 @@ class HistoryWindow(tk.Toplevel):
         self.detail_tables = {}
         for key, title in (('basic', '基本資料'), ('stages', '各階段耗時')):
             frame = ttk.Frame(self.details)
-            self.details.add(frame, text=tr(title))
+            self.details.add(frame, text=title)
             columns = ('field', 'value')
             table = ttk.Treeview(frame, columns=columns, show='headings', height=5)
             for column in columns:
-                table.heading(column, text=tr('欄位') if column == 'field' else tr('資料'))
+                table.heading(column, text='欄位' if column == 'field' else '資料')
                 table.column(column, width=px(130) if column == 'field' else 550, minwidth=px(40), stretch=True)
             vertical = ttk.Scrollbar(frame, command=table.yview)
             horizontal = ttk.Scrollbar(frame, orient='horizontal', command=table.xview)
@@ -173,7 +172,7 @@ class HistoryWindow(tk.Toplevel):
         width = max(1, self.tree.winfo_width() - 4)
         font = tkfont.Font(root=self, font=ttk.Style(self.tree).lookup("Treeview", "font") or "TkDefaultFont")
         samples = {'#0': '2026-09-14 20:04:28', 'end': '2026-09-14 21:05:08',
-                   'status': tr("完成（有異常）"), 'jobs': '999', 'elapsed': '999:59:59'}
+                   'status': "完成（有異常）", 'jobs': '999', 'elapsed': '999:59:59'}
         sizes = {key: max(font.measure(value), font.measure(self.tree.heading(key, 'text'))) + px(20)
                  for key, value in samples.items()}
         sizes['#0'] += px(20)  # Reserve the tree expander.
@@ -201,7 +200,7 @@ class HistoryWindow(tk.Toplevel):
             rows = find_runs(self.path, *query, limit=201, offset=offset)
             totals = history_totals(self.path) if totals else None
         except (OSError, sqlite3.Error, ValueError) as error:
-            messagebox.showerror(tr("歷史紀錄讀取失敗"), str(error), parent=self)
+            messagebox.showerror("歷史紀錄讀取失敗", str(error), parent=self)
             return False
         self.query = query
         self.offset = offset
@@ -219,7 +218,7 @@ class HistoryWindow(tk.Toplevel):
             self.tree.insert('', 'end', iid=record['id'], open=False,
                              text=record['started_at'][:19].replace('T', ' '), values=(
                 (record.get('finished_at') or '—')[:19].replace('T', ' '),
-                tr("未結束") if record['status'] == 'running' else tr(self.statuses[record['status']]),
+                "未結束" if record['status'] == 'running' else self.statuses[record['status']],
                 completed_jobs(record), elapsed_text(record.get('elapsed_seconds')), ''))
             self.records[record['id']] = record, None
             if record['jobs']:
@@ -228,7 +227,7 @@ class HistoryWindow(tk.Toplevel):
             if record['id'] in expanded:
                 self.load_children(record['id'])
                 self.tree.item(record['id'], open=True)
-        self.note.set(tr("第 {0} 頁｜顯示 {1} 筆（每頁 200 筆）；日期 YYYY-MM-DD，留白不限。展開批次查看章節，選取後查看明細。").format(self.offset // 200 + 1, len(rows)))
+        self.note.set("第 {0} 頁｜顯示 {1} 筆（每頁 200 筆）；日期 YYYY-MM-DD，留白不限。展開批次查看章節，選取後查看明細。".format(self.offset // 200 + 1, len(rows)))
         restored = [item for item in selected if self.tree.exists(item)]
         if restored:
             self.tree.selection_set(restored)
@@ -258,7 +257,7 @@ class HistoryWindow(tk.Toplevel):
         for index, job in enumerate(record['jobs'], 1):
             child = self.tree.insert(item, 'end', iid=f'job:{record["id"]}:{index}', text=f"{index}. {job['path']}", values=(
                 (job.get('finished_at') or '—')[:19].replace('T', ' '),
-                tr(self.statuses[job['status']]), '', elapsed_text(job.get('elapsed_seconds')),
+                self.statuses[job['status']], '', elapsed_text(job.get('elapsed_seconds')),
                 error_info(job['status'], job.get('error', ''))[1]))
             self.records[child] = record, job
 
@@ -270,22 +269,22 @@ class HistoryWindow(tk.Toplevel):
             return
         record, job = self.records[selected[0]]
         source = job if job is not None else record
-        fields = [(tr("項目"), tr("本次佇列累計") if job is None else job['path']),
-                  (tr("狀態"), tr(self.statuses[source['status']])),
-                  (tr("開始時間"), source.get('started_at') or '—'),
-                  (tr("完成時間"), source.get('finished_at') or '—'),
-                  (tr("最後儲存時間"), record.get('saved_at') or '—'),
-                  (tr("累計耗時"), elapsed_text(source.get('elapsed_seconds')))]
+        fields = [("項目", "本次佇列累計" if job is None else job['path']),
+                  ("狀態", self.statuses[source['status']]),
+                  ("開始時間", source.get('started_at') or '—'),
+                  ("完成時間", source.get('finished_at') or '—'),
+                  ("最後儲存時間", record.get('saved_at') or '—'),
+                  ("累計耗時", elapsed_text(source.get('elapsed_seconds')))]
         jobs = record['jobs'] if job is None else [job]
         if job is None:
-            fields.append((tr("完成數"), completed_jobs(record)))
+            fields.append(("完成數", completed_jobs(record)))
         else:
-            fields.append((tr("動作"), tr(self.actions[job['action']])))
+            fields.append(("動作", self.actions[job['action']]))
             diagnostic = error_details(job['status'], job.get('error', ''))
             if diagnostic:
-                fields.append((tr("錯誤原因"), diagnostic))
+                fields.append(("錯誤原因", diagnostic))
         for label, value in fields:
             self.detail_tables['basic'].insert('', 'end', values=(label, value))
         for stage in BT_STAGES:
             values = [item['stage_seconds'][stage] for item in jobs if stage in item.get('stage_seconds', {})]
-            self.detail_tables['stages'].insert('', 'end', values=(tr(stage), elapsed_text(sum(values) if values else None)))
+            self.detail_tables['stages'].insert('', 'end', values=(stage, elapsed_text(sum(values) if values else None)))

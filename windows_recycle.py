@@ -7,7 +7,6 @@ from win32com.server.exception import COMException
 from win32com.server.policy import DesignatedWrapPolicy
 from win32com.shell import shell, shellcon
 
-from ui_language import tr
 
 
 class RecycleSink(DesignatedWrapPolicy):
@@ -34,7 +33,7 @@ class RecycleSink(DesignatedWrapPolicy):
     def PreDeleteItem(self, flags, _item):
         if not flags & shellcon.TSF_DELETE_RECYCLE_IF_POSSIBLE:
             # Returning an HRESULT from a Python COM handler does not abort it; raise instead.
-            raise COMException(tr("無法移至資源回收筒，已停止刪除"), scode=winerror.E_ABORT)
+            raise COMException("無法移至資源回收筒，已停止刪除", scode=winerror.E_ABORT)
 
     def PostDeleteItem(self, _flags, _item, result, newly_created):
         self.result = result
@@ -58,9 +57,9 @@ def recycle_folder(folder):
         fileop.DeleteItem(item, sink)
         result = fileop.PerformOperations()
         if result or fileop.GetAnyOperationsAborted() or not tracker.recycled:
-            raise OSError(tr("無法移至資源回收筒，已停止刪除"), tracker.result)
+            raise OSError("無法移至資源回收筒，已停止刪除", tracker.result)
     except pywintypes.com_error as error:
-        raise OSError(tr("無法移至資源回收筒，已停止刪除"), error.strerror) from error
+        raise OSError("無法移至資源回收筒，已停止刪除", error.strerror) from error
     finally:
         fileop = item = sink = None
         pythoncom.CoUninitialize()

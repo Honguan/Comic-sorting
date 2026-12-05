@@ -12,7 +12,6 @@ import re
 import tempfile
 
 from comic_core import load_json, save_json
-from ui_language import tr
 
 STAGES = {"Text Detection": "enable_detect", "OCR": "enable_ocr",
           "Inpaint": "enable_inpaint", "Translation": "enable_translate"}
@@ -31,10 +30,10 @@ def command(installation, config, python="", chapter=None):
     root = Path(installation).resolve()
     executable = python_path(installation, python)
     if not (root / "ballontranslator" / "__main__.py").is_file() or not executable.is_file():
-        raise ValueError(tr("請設定有效的 BallonsTranslator 安裝目錄及其 Python 執行檔"))
+        raise ValueError("請設定有效的 BallonsTranslator 安裝目錄及其 Python 執行檔")
     config = Path(config).resolve()
     if not config.is_file():
-        raise ValueError(tr("請選擇既有 BallonsTranslator config JSON"))
+        raise ValueError("請選擇既有 BallonsTranslator config JSON")
     line = [str(executable), "-u", "-m", "ballontranslator", "--config", str(config)]
     if chapter is not None:
         line += ["--headless", "--exec_dirs", folder(chapter)]

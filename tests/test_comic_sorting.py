@@ -130,8 +130,6 @@ class ComicSortingTests(unittest.TestCase):
         value = lambda text: type("Value", (), {"get": lambda self: text})()
         app.base_path = value("manga")
         app.komga_path = value("komga")
-        app.remove_sources_after_aggregate = value(False)
-        app.keep_last_source = value(True)
         app.skip_unchanged = value(True)
         app.export_webp = value(False)
         app.series_sort, app.series_sort_descending = "updated", True
@@ -140,24 +138,6 @@ class ComicSortingTests(unittest.TestCase):
                 mock.patch.object(comic.messagebox, "showerror") as error:
             self.assertFalse(app.save_settings())
         self.assertIn("denied", error.call_args.args[1])
-
-    def test_settings_persist_aggregate_cleanup_option(self):
-        with tempfile.TemporaryDirectory() as temp:
-            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-            value = lambda item: type("Value", (), {"get": lambda self: item})()
-            app.base_path = value("manga")
-            app.komga_path = value("komga")
-            app.remove_sources_after_aggregate = value(True)
-            app.keep_last_source = value(False)
-            app.skip_unchanged = value(True)
-            app.export_webp = value(False)
-            app.series_sort, app.series_sort_descending = "updated", True
-            app.window_size, app.window_maximized = None, False
-            path = Path(temp) / "settings.json"
-            with mock.patch.object(comic, "settings_path", return_value=path):
-                self.assertTrue(app.save_settings())
-            self.assertIs(comic.load_json(path, {})["remove_sources_after_aggregate"], True)
-            self.assertIs(comic.load_json(path, {})["keep_last_source"], False)
 
     def test_high_level_discovery(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -366,104 +346,6 @@ class ComicSortingTests(unittest.TestCase):
             self.assertEqual(data[2][chapter], 200)
             self.assertEqual(data[6][chapter], 1)
 
-    def test_aggregate_direct_copy(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            first, second = root / "Chapter 12", root / "Chapter 13"
-            first.mkdir()
-            second.mkdir()
-            (first / "2.png").write_bytes(b"2")
-            (first / "notes.json").write_text("{}")
-            (second / "1.webp").write_bytes(b"1")
-            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-            app.base_path = type("Value", (), {"get": lambda self: str(root)})()
-            app.folders = [(str(first), first.name, comic.Decimal("12")),
-                           (str(second), second.name, comic.Decimal("13"))]
-            output = app.aggregate_folders(app.folders, 0, 1)
-            self.assertEqual([path.name for path in comic.image_files(output)], ["1.png", "2.webp"])
-            with_existing = [(str(output), output.name, comic.Decimal("12")), *app.folders]
-            with self.assertRaisesRegex(ValueError, "重疊"):
-                app.aggregate_folders(with_existing, 0, 2)
-            self.assertEqual([path.name for path in comic.image_files(output)], ["1.png", "2.webp"])
-            (output / "stale.png").write_bytes(b"stale")
-            output = app.aggregate_folders(app.folders, 0, 1)
-            self.assertFalse((output / "stale.png").exists())
-            original = {path.name: path.read_bytes() for path in output.iterdir()}
-            with mock.patch.object(comic.shutil, "copy2", side_effect=OSError("stop")):
-                with self.assertRaises(OSError):
-                    app.aggregate_folders(app.folders, 0, 1)
-            self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, original)
-            backup = root / ".Chapter 12-13.backup"
-            output.rename(backup)
-            with mock.patch.object(comic.shutil, "copy2", side_effect=OSError("stop")):
-                with self.assertRaises(OSError):
-                    app.aggregate_folders(app.folders, 0, 1)
-            self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, original)
-            self.assertFalse((root / "temp").exists())
-            self.assertFalse((root / ".Chapter 12-13.tmp").exists())
-            self.assertFalse((root / ".Chapter 12-13.backup").exists())
-
-    def test_remove_aggregated_folders_preserves_last_and_output(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            chapters = []
-            for number in (1, 2, 3):
-                folder = root / f"Chapter {number}"
-                folder.mkdir()
-                (folder / "1.png").write_bytes(str(number).encode())
-                chapters.append((str(folder), folder.name, comic.Decimal(number)))
-            output = root / "Chapter 1-3"
-            output.mkdir()
-            (output / "1.png").write_bytes(b"output")
-
-            removed, errors = comic.remove_aggregated_folders(chapters, 0, 2, output)
-
-            self.assertEqual((removed, errors), (["Chapter 1", "Chapter 2"], []))
-            self.assertFalse((root / "Chapter 1").exists())
-            self.assertFalse((root / "Chapter 2").exists())
-            self.assertTrue((root / "Chapter 3" / "1.png").is_file())
-            self.assertTrue((output / "1.png").is_file())
-
-    def test_failed_aggregate_never_removes_sources(self):
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        app.aggregate_events = comic.queue.Queue()
-        with mock.patch.object(app, "aggregate_folders", side_effect=OSError("stop")), \
-                mock.patch.object(comic, "remove_aggregated_folders") as remove:
-            app.aggregate_worker([], 0, 0, True, False)
-
-        remove.assert_not_called()
-        self.assertEqual(app.aggregate_events.get_nowait()[0], "error")
-
-    def test_merge_can_remove_last_selected_source_but_preserves_output_and_unselected(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            chapters = []
-            for number in (1, 2, 3):
-                folder = root / f"Chapter {number}"
-                folder.mkdir()
-                (folder / "1.png").write_bytes(str(number).encode())
-                chapters.append((str(folder), folder.name, comic.Decimal(number)))
-            app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-            app.aggregate_events = comic.queue.Queue()
-            app.aggregate_worker(chapters, 0, 1, True, False)
-            events = list(app.aggregate_events.queue)
-            output = root / "Chapter 1-2"
-            self.assertEqual(events[-1], ("done", output, (["Chapter 1", "Chapter 2"], [])))
-            self.assertFalse((root / "Chapter 1").exists())
-            self.assertFalse((root / "Chapter 2").exists())
-            self.assertEqual((root / "Chapter 3/1.png").read_bytes(), b"3")
-            self.assertEqual([(output / f"{n}.png").read_bytes() for n in (1, 2)], [b"1", b"2"])
-            selected_output = [(str(output), output.name, comic.Decimal(1))]
-            self.assertEqual(comic.remove_aggregated_folders(selected_output, 0, 0, output, keep_last=False), ([], []))
-            self.assertEqual(len(comic.image_files(output)), 2)
-
-    def test_long_confirmation_summary(self):
-        names = [f"Chapter {number}" for number in range(1, 13)]
-        summary = comic.summarize_names(names)
-        self.assertIn("Chapter 10", summary)
-        self.assertNotIn("Chapter 11", summary)
-        self.assertIn("共 12 個章節", summary)
-
     def test_updated_at_uses_newest_image(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp) / "Chapter 1"
@@ -499,50 +381,6 @@ class ComicSortingTests(unittest.TestCase):
             self.assertEqual(comic.folder_size(folder), 1536)
             self.assertEqual(comic.format_size(1536), "1.5 KB")
 
-    def test_aggregate_requires_tree_selection(self):
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        app.scan_data = None
-        app.folder_tree = type("Tree", (), {"selection": lambda self: ()})()
-        with mock.patch.object(comic.messagebox, "showwarning") as warning:
-            app.confirm_aggregate()
-        warning.assert_called_once_with("警告", "請先選擇父系列或章節")
-
-    def test_tree_selection_uses_selected_range(self):
-        class Entry:
-            def configure(self, **_kwargs):
-                pass
-
-            def delete(self, *_):
-                self.value = ""
-
-            def insert(self, _, value):
-                self.value = value
-
-        series = Path("D:/Mangas/Series")
-        chapters = [(str(series / f"Chapter {number}"), f"Chapter {number}", comic.Decimal(number))
-                    for number in (1, 2, 3)]
-        app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
-        app.manga_busy = False
-        app.scan_data = None
-        app.selection_text = mock.Mock()
-        app.folder_details = mock.Mock()
-        app.aggregate_start_entry, app.aggregate_end_entry = Entry(), Entry()
-        app.current_series = mock.Mock()
-        app.series_groups = {series: chapters}
-        app.tree_items = {"series": ("series", series), **{
-            str(number): ("chapter", series / f"Chapter {number}") for number in (1, 2, 3)}}
-
-        app.folder_tree = type("Tree", (), {"selection": lambda self: ("series",),
-                                           "get_children": lambda self, item: ("1", "2", "3")})()
-        app.folder_tree.item = lambda *_: ()
-        app.on_tree_select()
-        self.assertEqual((app.aggregate_start_entry.value, app.aggregate_end_entry.value), ("1", "3"))
-
-        app.folder_tree = type("Tree", (), {"selection": lambda self: ("2",)})()
-        app.folder_tree.item = lambda *_: ()
-        app.on_tree_select()
-        self.assertEqual((app.aggregate_start_entry.value, app.aggregate_end_entry.value), ("2", "2"))
-
     def test_tree_numbers_series_by_time_and_chapters_by_number(self):
         import tkinter as tk
         from ui_interactions import LibraryTree
@@ -570,7 +408,6 @@ class ComicSortingTests(unittest.TestCase):
             app.selection_text = mock.Mock()
             app.current_series = mock.Mock()
             app.folder_details = mock.Mock()
-            app.aggregate_start_entry, app.aggregate_end_entry = mock.Mock(), mock.Mock()
             app.tree_items = {}
             app.search_text = type("Value", (), {"get": lambda self: ""})()
             app.applied_query, app.expanded_series = "", set()
@@ -590,19 +427,11 @@ class ComicSortingTests(unittest.TestCase):
             series, chapter, _, _ = fixture(temp)
             app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
             app.scan_events = comic.queue.Queue()
-            app.aggregate_events = comic.queue.Queue()
 
             app.scan_worker(series)
             scan_event = app.scan_events.get_nowait()
             self.assertEqual((scan_event[0], len(scan_event[2][0])), ("done", 1))
             self.assertIn(chapter, scan_event[2][4])
-
-            chapters = [(str(chapter), chapter.name, comic.Decimal("1"))]
-            (chapter / "1.png").write_bytes(b"image")
-            app.aggregate_worker(chapters, 0, 0)
-            events = list(app.aggregate_events.queue)
-            self.assertEqual(events[-1][0], "done")
-            self.assertTrue(events[-1][1].is_dir())
 
     def test_progress_bars_are_shown_and_hidden(self):
         class Progress:

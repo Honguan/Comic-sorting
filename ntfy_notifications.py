@@ -12,15 +12,13 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import tkinter as tk
 from tkinter import ttk
 
-from windows_notifications import WindowsNotifications
 from app_logging import logger, redact
-from ui_language import tr
 from ui_theme import px
 
 
 def validate_settings(settings):
     if not all(isinstance(settings.get(key), str) for key in ('server', 'topic', 'token')):
-        raise ValueError(tr('通知設定欄位必須是文字'))
+        raise ValueError('通知設定欄位必須是文字')
     server = settings['server'].strip().rstrip('/')
     try:
         url = urlsplit(server)
@@ -31,12 +29,12 @@ def validate_settings(settings):
     except ValueError:
         valid = False
     if not valid:
-        raise ValueError(tr('請輸入 ntfy 伺服器網址，例如 https://ntfy.sh（不含主題或查詢參數）'))
+        raise ValueError('請輸入 ntfy 伺服器網址，例如 https://ntfy.sh（不含主題或查詢參數）')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', settings['topic'].strip()):
-        raise ValueError(tr('主題須為 1–64 個英文字母、數字、底線或連字號'))
+        raise ValueError('主題須為 1–64 個英文字母、數字、底線或連字號')
     token = settings['token'].strip()
     if token and (url.scheme != 'https' or not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', token)):
-        raise ValueError(tr('存取權杖須使用 HTTPS，且不可包含空白或換行'))
+        raise ValueError('存取權杖須使用 HTTPS，且不可包含空白或換行')
     return dict(server=server, topic=settings['topic'].strip(), token=token)
 
 
@@ -133,7 +131,7 @@ class NtfyNotifications:
         self.done = tk.BooleanVar(value=self.saved['done'])
         self.failed = tk.BooleanVar(value=self.saved['failed'])
         self.success = tk.BooleanVar(value=self.saved['success'])
-        self.status = tk.StringVar(value=tr('權杖無法解密，請重新輸入並儲存；通知尚未發送') if self.token_error else tr('尚未發送通知'))
+        self.status = tk.StringVar(value='權杖無法解密，請重新輸入並儲存；通知尚未發送' if self.token_error else '尚未發送通知')
         self.tasks = queue.Queue(maxsize=100)
         self.results = queue.Queue()
         self.worker = None
@@ -141,33 +139,32 @@ class NtfyNotifications:
         self.pending = 0
         self.after_id = None
         self.tab = ttk.Frame(app.work_tabs)
-        app.work_tabs.add(self.tab, text=tr('通知'))
-        self.windows = WindowsNotifications(app, self.tab, settings)
-        box = ttk.LabelFrame(self.tab, text=tr('ntfy 通知'), padding=px(8))
+        app.work_tabs.add(self.tab, text='通知')
+        box = ttk.LabelFrame(self.tab, text='ntfy 通知', padding=px(8))
         box.pack(fill='x', padx=px(8), pady=px(8))
         row = ttk.Frame(box)
         row.pack(fill='x')
-        for text, variable in ((tr('啟用通知'), self.enabled), (tr('整批結束'), self.done),
-                               (tr('單項失敗／異常'), self.failed), (tr('單項成功'), self.success)):
+        for text, variable in (('啟用通知', self.enabled), ('整批結束', self.done),
+                               ('單項失敗／異常', self.failed), ('單項成功', self.success)):
             ttk.Checkbutton(row, text=text, variable=variable).pack(side='left', padx=px(0, 12))
-        for text, variable in ((tr('伺服器網址'), self.server), (tr('主題（Topic）'), self.topic),
-                               (tr('存取權杖（選填）'), self.token)):
+        for text, variable in (('伺服器網址', self.server), ('主題（Topic）', self.topic),
+                               ('存取權杖（選填）', self.token)):
             row = ttk.Frame(box)
             row.pack(fill='x', pady=px(2))
             ttk.Label(row, text=text, width=22).pack(side='left')
             ttk.Entry(row, textvariable=variable, show='•' if variable is self.token else '').pack(side='left', fill='x', expand=True)
         row = ttk.Frame(box)
         row.pack(fill='x', pady=px(4))
-        ttk.Button(row, text=tr('儲存通知設定'), command=self.save).pack(side='left')
-        self.test_button = ttk.Button(row, text=tr('測試通知'), command=self.test)
+        ttk.Button(row, text='儲存通知設定', command=self.save).pack(side='left')
+        self.test_button = ttk.Button(row, text='測試通知', command=self.test)
         self.test_button.pack(side='left', padx=px(4))
-        ttk.Button(row, text=tr('複製訂閱網址'), command=self.copy_url).pack(side='left')
-        ttk.Label(box, text=tr('手機／其他設備訂閱相同伺服器與主題；公開主題請勿分享，權杖需搭配受保護主題。'), wraplength=px(720)).pack(anchor='w')
+        ttk.Button(row, text='複製訂閱網址', command=self.copy_url).pack(side='left')
+        ttk.Label(box, text='手機／其他設備訂閱相同伺服器與主題；公開主題請勿分享，權杖需搭配受保護主題。', wraplength=px(720)).pack(anchor='w')
         ttk.Label(box, textvariable=self.status, wraplength=px(720)).pack(anchor='w')
         app.root.bind('<Destroy>', self.close, add='+')
 
     def settings(self):
-        return dict({'ntfy_' + key: value for key, value in self.saved.items()}, **self.windows.settings())
+        return {'ntfy_' + key: value for key, value in self.saved.items()}
 
     def read_fields(self):
         return validate_settings(dict(server=self.server.get(), topic=self.topic.get(), token=self.token.get()))
@@ -182,17 +179,17 @@ class NtfyNotifications:
         try:
             encrypted = protect_token(config['token'])
         except Exception:
-            self.status.set('NTFY_TOKEN: ' + tr('權杖保護失敗，設定未儲存'))
+            self.status.set('NTFY_TOKEN: ' + '權杖保護失敗，設定未儲存')
             return False
         previous, previous_token = self.saved, self.saved_token
         self.saved = dict(enabled=self.enabled.get(), server=config['server'], topic=config['topic'],
                           token_protected=encrypted, done=self.done.get(), failed=self.failed.get(), success=self.success.get())
         if not self.app.save_settings():
             self.saved, self.saved_token = previous, previous_token
-            self.status.set(tr('通知設定儲存失敗'))
+            self.status.set('通知設定儲存失敗')
             return False
         self.saved_token, self.token_error = config['token'], False
-        self.status.set(tr('通知設定已儲存'))
+        self.status.set('通知設定已儲存')
         return True
 
     def copy_url(self):
@@ -203,7 +200,7 @@ class NtfyNotifications:
             return
         self.app.root.clipboard_clear()
         self.app.root.clipboard_append(config['server'] + '/' + config['topic'])
-        self.status.set(tr('訂閱網址已複製；請在其他設備訂閱'))
+        self.status.set('訂閱網址已複製；請在其他設備訂閱')
 
     def test(self):
         try:
@@ -211,14 +208,13 @@ class NtfyNotifications:
         except ValueError as error:
             self.status.set('NTFY_CONFIG: ' + str(error))
             return
-        self.enqueue(config, 'Comic sorting - ' + tr('測試通知'), tr('ntfy 連線測試成功，這是 Comic sorting 的測試通知。'), 3)
+        self.enqueue(config, 'Comic sorting - 測試通知', 'ntfy 連線測試成功，這是 Comic sorting 的測試通知。', 3)
 
     def send(self, event, title, message, priority=3):
-        self.windows.send(event, title, message, priority)
         if not self.saved['enabled'] or not self.saved[event]:
             return
         if self.token_error:
-            self.status.set('NTFY_TOKEN: ' + tr('權杖無法解密，請重新輸入並儲存；通知尚未發送'))
+            self.status.set('NTFY_TOKEN: ' + '權杖無法解密，請重新輸入並儲存；通知尚未發送')
             return
         try:
             config = validate_settings(dict(self.saved, token=self.saved_token))
@@ -236,18 +232,18 @@ class NtfyNotifications:
                 self.worker.start()
             except RuntimeError:
                 self.worker = None
-                self.status.set('NTFY_INTERNAL: ' + tr('通知背景程序無法啟動'))
+                self.status.set('NTFY_INTERNAL: ' + '通知背景程序無法啟動')
                 logger.warning('ntfy_send_result code=NTFY_INTERNAL')
                 return
         try:
             self.tasks.put_nowait((config, title, message, priority))
         except queue.Full:
-            self.status.set('NTFY_QUEUE_FULL: ' + tr('通知等待過多，已略過本則通知'))
+            self.status.set('NTFY_QUEUE_FULL: ' + '通知等待過多，已略過本則通知')
             logger.warning('ntfy_send_result code=NTFY_QUEUE_FULL')
             return
         self.pending += 1
         self.test_button.configure(state='disabled')
-        self.status.set(tr('通知發送中…'))
+        self.status.set('通知發送中…')
         if self.after_id is None:
             self.after_id = self.app.root.after(100, self.poll)
 
@@ -272,15 +268,15 @@ class NtfyNotifications:
             except queue.Empty:
                 break
             self.pending -= 1
-            reason = (tr('通知已送達 ntfy 伺服器；設備需開啟通知權限') if code == 'NTFY_OK'
-                      else tr('通知未確認送達；請檢查網址、訂閱、權限或網路，翻譯佇列不受影響'))
-            reason = {'NTFY_HTTP_401': tr('ntfy 權杖無效或未提供'),
-                      'NTFY_HTTP_403': tr('伺服器拒絕請求（HTTP 403）；請檢查 ntfy 權限或代理／防火牆規則'),
-                      'NTFY_CLOUDFLARE_1010': tr('Cloudflare 阻擋用戶端（1010）；請檢查伺服器的 Cloudflare 規則，並非 ntfy 權杖權限判定'),
-                      'NTFY_HTTP_404': tr('ntfy 伺服器網址不存在'),
-                      'NTFY_HTTP_429': tr('ntfy 通知頻率或額度已達上限'),
-                      'NTFY_NETWORK': tr('ntfy 連線失敗或逾時；為避免重複通知，未自動重送'),
-                      'NTFY_RESPONSE': tr('伺服器未回傳有效的 ntfy 發布結果')}.get(code, reason)
+            reason = ('通知已送達 ntfy 伺服器；設備需開啟通知權限' if code == 'NTFY_OK'
+                      else '通知未確認送達；請檢查網址、訂閱、權限或網路，翻譯佇列不受影響')
+            reason = {'NTFY_HTTP_401': 'ntfy 權杖無效或未提供',
+                      'NTFY_HTTP_403': '伺服器拒絕請求（HTTP 403）；請檢查 ntfy 權限或代理／防火牆規則',
+                      'NTFY_CLOUDFLARE_1010': 'Cloudflare 阻擋用戶端（1010）；請檢查伺服器的 Cloudflare 規則，並非 ntfy 權杖權限判定',
+                      'NTFY_HTTP_404': 'ntfy 伺服器網址不存在',
+                      'NTFY_HTTP_429': 'ntfy 通知頻率或額度已達上限',
+                      'NTFY_NETWORK': 'ntfy 連線失敗或逾時；為避免重複通知，未自動重送',
+                      'NTFY_RESPONSE': '伺服器未回傳有效的 ntfy 發布結果'}.get(code, reason)
             self.status.set(f'{datetime.now():%H:%M:%S} {code}: {reason}')
         if self.pending:
             self.after_id = self.app.root.after(100, self.poll)

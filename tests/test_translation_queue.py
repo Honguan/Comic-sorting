@@ -15,8 +15,6 @@ class TranslationQueueTests(unittest.TestCase):
         import tkinter as tk
         from tkinter import ttk
         from translation_queue import TranslationQueue
-        from ui_language import set_language
-        set_language('zh-TW')
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
