@@ -83,6 +83,26 @@ class SeriesCleanupTests(unittest.TestCase):
             remove_completed_series(self.series, self.output, self.mangas)
         self.assertEqual(self.recycled, [])
 
+    def test_translation_result_points_at_komga_folder_after_cloud_copy_replaces_the_cbz(self):
+        from queue_worker import complete_job
+        settings = dict(bt_export=True, gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+        for keep_other in (True, False):
+            with self.subTest(keep_other=keep_other):
+                chapter = self.chapters[0]
+                (chapter / 'result').mkdir(exist_ok=True)
+                (chapter / 'result/1.png').write_bytes(b'translated')
+                series = self.output / 'Series'
+                if keep_other:
+                    series.mkdir(parents=True, exist_ok=True)
+                    (series / 'Other.cbz').write_bytes(b'PK')
+                events = []
+                with mock.patch('gcs_client.upload_verified'):
+                    complete_job(Job(chapter, 'translate'), 0, chapter, (True, '', None, chapter / 'result'), settings,
+                                 str(self.output), True, threading.Event(), events.append, 'job', None)
+                self.assertFalse((series / 'Chapter 1.cbz').exists())
+                self.assertEqual([e for e in events if e[0] == 'result'], [('result', series)] if keep_other else [])
+                (series / 'Other.cbz').unlink(missing_ok=True)
+
     def test_queue_uploads_before_cleaning_and_keeps_everything_on_failure(self):
         chapter = self.chapters[0]
         (chapter / 'result').mkdir()

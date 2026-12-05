@@ -388,11 +388,13 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
         except OSError:
             pass
         logger.info("[%s] gcs_local_deleted path=%s", job_id, archive)
+        # The CBZ now lives only in the bucket: point at its Komga folder, or at nothing.
+        result_path = archive.parent if archive.parent.is_dir() else None
     if stop.is_set():
         raise RuntimeError("已停止")
     warning = upload_failed or (action == "translate" and isinstance(diagnostic, str) and diagnostic)
     emit(("status", index, "done_warning" if warning else "done", completion_note))
-    if action == "translate":
+    if action == "translate" and result_path is not None:
         emit(("result", result_path))
     logger.info("[%s] job_done", job_id)
 

@@ -1382,7 +1382,7 @@ class TranslationQueue:
             elif path.is_file():
                 subprocess.Popen(f'explorer.exe /select,"{path}"')
             else:
-                raise FileNotFoundError(path)
+                raise FileNotFoundError("檔案已不存在")
             logger.info("translation_result_opened path=%s", path)
         except OSError as error:
             logger.exception("translation_result_open_failed path=%s", path)
