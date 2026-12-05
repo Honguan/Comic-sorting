@@ -244,6 +244,14 @@ class WorkflowTests(unittest.TestCase):
             self.assertIsNone(tip.tip)
             self.assertIsNone(tip.item)
 
+    def test_checkbuttons_use_check_mark_images_not_clam_cross(self):
+        style = tk.ttk.Style(self.root)
+        self.assertIn('Check.indicator', str(style.layout('TCheckbutton')))
+        self.assertNotIn('Checkbutton.indicator', str(style.layout('TCheckbutton')))
+        images = self.root._checkbox_images
+        self.assertEqual(len({str(image) for image in images.values()}), len(images))
+        self.assertEqual(images['on'].width(), images['off'].width())
+
     def test_retry_failures_selects_only_failed_and_warning_without_starting(self):
         q = self.app.translation_queue
         statuses = ('done', 'failed', 'done_warning', 'pending', 'cancelled', 'blocked')

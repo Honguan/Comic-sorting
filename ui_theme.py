@@ -83,6 +83,21 @@ def load_bundled_font():
     return ctypes.windll.gdi32.AddFontResourceExW(str(FONT_PATH), FR_PRIVATE, 0) if FONT_PATH.is_file() else 0
 
 
+def checkbox_image(root, fill, edge, mark):
+    """Draw an anti-aliased rounded checkbox, with a check mark when mark is a color and a gap before the label."""
+    from PIL import Image, ImageDraw, ImageTk
+    size, ss = px(16), 4  # Supersample, then shrink for smooth edges at any DPI.
+    gap = px(6)
+    image = Image.new("RGBA", ((size + gap) * ss, size * ss), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((ss // 2, ss // 2, size * ss - ss // 2 - 1, size * ss - ss // 2 - 1),
+                           radius=size * ss // 5, fill=fill, outline=edge, width=ss)
+    if mark:
+        draw.line([(size * ss * x, size * ss * y) for x, y in ((.24, .52), (.42, .70), (.77, .32))],
+                  fill=mark, width=max(ss, round(size * ss * .12)), joint="curve")
+    return ImageTk.PhotoImage(image.resize((size + gap, size), Image.LANCZOS), master=root)
+
+
 def apply_theme(root):
     global SCALE
     SCALE = root.winfo_fpixels("1i") / 96
@@ -148,14 +163,23 @@ def apply_theme(root):
                         lightcolor=surface, darkcolor=surface, insertcolor=ink, arrowcolor=muted)
         style.map(name, bordercolor=[("focus", accent)], darkcolor=[("focus", accent)],
                   fieldbackground=[("disabled", disabled_bg), ("readonly", surface)])
-    style.configure("TCheckbutton", padding=px(2, 2), indicatorsize=px(14), indicatorbackground=surface,
-                    indicatorforeground=surface, indicatormargin=px(0, 0, 6, 0),
-                    upperbordercolor="#8a8a8a", lowerbordercolor="#8a8a8a")
-    style.map("TCheckbutton",
-              indicatorbackground=[("disabled", disabled_bg), ("selected", accent), ("active", hover)],
-              upperbordercolor=[("disabled", "#cfcfcf"), ("selected", accent)],
-              lowerbordercolor=[("disabled", "#cfcfcf"), ("selected", accent)],
-              background=[("active", background)])
+    # clam marks a checked box with a cross on Tk 8.6, so the indicator uses drawn check-mark images instead.
+    if "Check.indicator" not in style.element_names():  # Elements live per interpreter; a second window reuses it.
+        boxes = {name: checkbox_image(root, fill, edge, mark) for name, (fill, edge, mark) in {
+            "off": (surface, "#8a8a8a", None), "hover": ("#eeeeee", "#6e6e6e", None),
+            "on": (accent, accent, surface), "on_hover": (accent_hover, accent_hover, surface),
+            "off_disabled": (disabled_bg, "#cfcfcf", None), "on_disabled": ("#c5c5c5", "#c5c5c5", surface)}.items()}
+        root.nametowidget(".")._checkbox_images = boxes  # Tk keeps only a name; Python must hold the images.
+        style.element_create("Check.indicator", "image", boxes["off"],
+                             ("disabled", "selected", boxes["on_disabled"]), ("disabled", boxes["off_disabled"]),
+                             ("selected", "active", boxes["on_hover"]), ("selected", boxes["on"]),
+                             ("active", boxes["hover"]), sticky="")
+    style.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+        ("Check.indicator", {"side": "left", "sticky": ""}),
+        ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+            ("Checkbutton.label", {"sticky": "nswe"})]})]})])
+    style.configure("TCheckbutton", padding=px(2, 2))
+    style.map("TCheckbutton", background=[("active", background)])
     style.configure("TRadiobutton", indicatorsize=px(14), indicatorbackground=surface, indicatorforeground=accent,
                     upperbordercolor="#8a8a8a", lowerbordercolor="#8a8a8a")
     style.map("TRadiobutton", upperbordercolor=[("selected", accent)], lowerbordercolor=[("selected", accent)],
