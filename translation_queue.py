@@ -1110,17 +1110,14 @@ class TranslationQueue:
                 error_tab = self.app.settings_tab
                 raise ValueError("請設定 Komga 輸出路徑")
             if exporting:
-                error_tab = None  # The GCS settings live in their own window.
+                error_tab = self.app.settings_tab
                 self.app.gcs_upload.queue_config(self.app.komga_path.get())  # Reject a bad bucket before translating.
                 error_tab = self.app.queue_tab
             return True
         except (OSError, ValueError) as error:
             logger.exception("queue_validation_failed")
             messagebox.showerror("佇列設定", str(error))
-            if error_tab is None:
-                self.app.open_gcs()
-            else:
-                self.app.work_tabs.select(error_tab)
+            self.app.work_tabs.select(error_tab)
             return False
 
     def request_pause(self):

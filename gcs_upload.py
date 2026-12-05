@@ -261,7 +261,8 @@ def run(config, client, dry_run, stop, report, now=None, only=None):
 
 
 class GcsUploadPanel:
-    def __init__(self, app, parent, settings):
+    def __init__(self, app, parent, settings, settings_parent):
+        """Settings go in settings_parent (the Settings tab); the file list and uploads stay in parent."""
         self.app = app
         self.bucket = tk.StringVar(value=settings.get('gcs_bucket', 'manga-komga'))
         self.prefix = tk.StringVar(value=settings.get('gcs_prefix', ''))
@@ -272,20 +273,25 @@ class GcsUploadPanel:
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.worker = None
-        box = ttk.LabelFrame(parent, text='雲端上傳（Google Cloud Storage）', padding=px(8))
-        box.pack(fill='both', expand=True, padx=px(10), pady=px(6))
+        self.settings_box = form = ttk.LabelFrame(settings_parent, text='GCS 雲端上傳', padding=px(8))
+        form.pack(fill='x', padx=px(8), pady=px(8))
         for text, variable in (('Bucket 名稱', self.bucket), ('前綴（選填）', self.prefix),
                                ('本機來源資料夾', self.source)):
-            row = ttk.Frame(box)
+            row = ttk.Frame(form)
             row.pack(fill='x', pady=px(2))
-            ttk.Label(row, text=text, width=18).pack(side='left')
+            ttk.Label(row, text=text, width=14).pack(side='left')
             ttk.Entry(row, textvariable=variable).pack(side='left', fill='x', expand=True)
             if variable is self.source:
                 ttk.Button(row, text='瀏覽', command=self.browse).pack(side='left', padx=px(6, 0))
-        ttk.Checkbutton(box, text='上傳並驗證成功後刪除本機檔案', variable=self.delete,
+        ttk.Checkbutton(form, text='上傳並驗證成功後刪除本機檔案', variable=self.delete,
                         command=self.save).pack(anchor='w', pady=px(2))
-        ttk.Checkbutton(box, text='佇列匯出後立即上傳，驗證成功才清理快取與 result', variable=self.auto,
+        ttk.Checkbutton(form, text='佇列匯出後立即上傳，驗證成功才清理快取與 result', variable=self.auto,
                         command=self.save).pack(anchor='w', pady=px(2))
+        save_button = ttk.Button(form, text='儲存設定', command=self.save)
+        save_button.pack(anchor='w', pady=px(4, 0))
+        box = ttk.LabelFrame(parent, text='雲端上傳（Google Cloud Storage）', padding=px(8))
+        box.pack(fill='both', expand=True, padx=px(10), pady=px(6))
+        ttk.Label(box, text='Bucket、來源資料夾等設定在主視窗「設定」分頁。', style='Muted.TLabel').pack(anchor='w')
         files = ttk.Frame(box)
         files.pack(fill='both', expand=True, pady=px(4, 0))
         self.files = ttk.Treeview(files, columns=('size', 'status'), height=8, selectmode='extended')
@@ -301,13 +307,12 @@ class GcsUploadPanel:
         self.files.bind('<<TreeviewSelect>>', lambda _event: self.update_buttons())
         row = ttk.Frame(box)
         row.pack(fill='x', pady=px(4))
-        self.buttons = [ttk.Button(row, text='儲存設定', command=self.save),
-                        ttk.Button(row, text='重新整理清單', command=self.refresh),
+        self.buttons = [save_button, ttk.Button(row, text='重新整理清單', command=self.refresh),
                         ttk.Button(row, text='試跑（不上傳）', command=lambda: self.start(True, self.selected())),
                         ttk.Button(row, text='上傳選取', command=lambda: self.start(False, self.selected())),
                         ttk.Button(row, text='全部上傳', command=lambda: self.start(False))]
         self.upload_selected_button = self.buttons[3]
-        for button in self.buttons:
+        for button in self.buttons[1:]:
             button.pack(side='left', padx=px(0, 6))
         self.stop_button = ttk.Button(row, text='停止', command=self.stop.set, state='disabled')
         self.stop_button.pack(side='left')

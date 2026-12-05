@@ -92,7 +92,7 @@ class FileAggregatorApp:
         self.gcs_window.geometry(f"{px(760)}x{px(600)}")
         self.gcs_window.protocol("WM_DELETE_WINDOW", self.gcs_window.withdraw)
         self.gcs_window.withdraw()
-        self.gcs_upload = GcsUploadPanel(self, self.gcs_window, settings)
+        self.gcs_upload = GcsUploadPanel(self, self.gcs_window, settings, self.settings_tab)
 
         self.translation_queue = TranslationQueue(self, settings)
         self.window_grip = ttk.Sizegrip(root)

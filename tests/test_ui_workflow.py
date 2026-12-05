@@ -478,6 +478,22 @@ class WorkflowTests(SharedTkTestCase):
         app = comic.FileAggregatorApp(window)
         self.assertEqual(app.translation_queue.settings()["bt_workflow"], "parallel")
 
+    def test_bad_gcs_bucket_points_to_settings_tab(self):
+        komga = self.folder / "Komga"
+        komga.mkdir()
+        self.app.komga_path.set(str(komga))
+        panel = self.app.gcs_upload
+        panel.auto.set(True)
+        panel.bucket.set("Bad Bucket!")
+        q = self.app.translation_queue
+        q.jobs = [Job(self.chapter('Chapter 1'), 'export')]
+        self.app.work_tabs.select(self.app.queue_tab)
+        with mock.patch('translation_queue.messagebox.showerror') as error:
+            self.assertFalse(q.validate())
+        error.assert_called_once()
+        self.assertEqual(self.app.work_tabs.select(), str(self.app.settings_tab))
+        self.assertFalse(self.app.gcs_window.winfo_viewable())
+
     def test_gcs_window_uploads_selected_files_or_all(self):
         import os
         import time
@@ -488,6 +504,8 @@ class WorkflowTests(SharedTkTestCase):
             path.write_bytes(b"x")
             os.utime(path, (time.time() - age, time.time() - age))
         panel = self.app.gcs_upload
+        self.assertIs(panel.settings_box.master, self.app.settings_tab)
+        self.assertIs(panel.files.winfo_toplevel(), self.app.gcs_window)
         panel.source.set(str(source))
         self.app.open_gcs()
         self.assertEqual(panel.files.get_children(), ("A/1.cbz", "A/2.cbz", "B/1.cbz"))
