@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from queue_errors import REASONS, error_details, error_info
 
@@ -95,8 +96,16 @@ class QueueErrorTests(unittest.TestCase):
 
     def test_queue_summary_shows_the_raw_line_of_unclassified_errors(self):
         from queue_errors import error_summary
-        trace = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: 轉成 WebP 後頁面名稱重複'
-        self.assertEqual(error_summary('failed', trace), '轉成 WebP 後頁面名稱重複')
+        trace = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: 封面圖片尺寸不明'
+        self.assertEqual(error_summary('failed', trace), '封面圖片尺寸不明')
+        # A WebP name clash has its own code and keeps the clashing file names in the message.
+        from comic_core import cbz_names
+        with self.assertRaises(ValueError) as clash:
+            cbz_names([Path('01.jpg'), Path('01.png'), Path('02.png')], webp=True)
+        self.assertIn('01.jpg、01.png', str(clash.exception))
+        self.assertNotIn('02.png', str(clash.exception))
+        self.assertEqual(error_info('failed', 'ValueError: ' + str(clash.exception))[0], 'WEBP_NAME_CONFLICT')
+        self.assertEqual(cbz_names([Path('01.jpg'), Path('02.png')], webp=True), ['01.webp', '02.webp'])
         secret = error_summary('failed', 'boom ' + 'sk-or-v1-' + 'a' * 40)
         self.assertIn('boom', secret)
         self.assertNotIn('a' * 40, secret)

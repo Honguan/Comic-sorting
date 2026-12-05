@@ -422,8 +422,11 @@ def cbz_names(images, webp=False):
     """Archive entry names; with webp, PNG/JPG pages are stored as <stem>.webp."""
     names = [f"{path.stem}.webp" if webp and path.suffix.casefold() in WEBP_SOURCES else path.name
              for path in images]
-    if len({name.casefold() for name in names}) != len(names):
-        raise ValueError("轉成 WebP 後頁面名稱重複，請改名後再匯出")
+    counts = Counter(name.casefold() for name in names)
+    clashes = [path.name for path, name in zip(images, names) if counts[name.casefold()] > 1]
+    if clashes:
+        raise ValueError("轉成 WebP 後頁面名稱重複，請刪除同頁的舊格式檔案或關閉「轉成 WebP」後再匯出：{0}".format(
+            "、".join(clashes)))
     return names
 
 
