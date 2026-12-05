@@ -27,6 +27,8 @@ from queue_worker import action_for
 
 
 ACTIONS = {"translate": "翻譯", "export": "匯出", "cleanup": "清理"}
+WORKFLOWS = {"parallel": "前處理與翻譯並行", "prepare": "只跑前處理", "translate": "只翻譯已前處理"}
+START_TEXT = {"parallel": "開始執行", "prepare": "開始前處理", "translate": "開始翻譯"}
 STATUSES = {"pending": "待執行", "running": "執行中", "done": "完成",
             "prepared": "待翻譯", "skipped": "已略過",
             "done_warning": "完成需檢查",
@@ -76,6 +78,7 @@ class TranslationQueue:
         self.installation = tk.StringVar(value=settings.get("bt_path", default))
         self.config = tk.StringVar(value=settings.get("bt_config", str(Path(default) / "config" / "config.json") if default else ""))
         self.python = tk.StringVar(value=settings.get("bt_python", ""))
+        self.workflow = tk.StringVar(value=WORKFLOWS.get(settings.get("bt_workflow"), WORKFLOWS["parallel"]))
         self.export = tk.BooleanVar(value=settings.get("bt_export", False))
         self.cleanup = tk.BooleanVar(value=settings.get("bt_cleanup", False) and self.export.get())
         self.cleanup_result = tk.BooleanVar(value=settings.get("bt_cleanup_result") is True and self.cleanup.get())
@@ -108,6 +111,18 @@ class TranslationQueue:
         settings_actions.pack(fill="x", pady=px(6, 0))
         self.button(settings_actions, "開啟原生設定介面", self.open_settings)
         self.button(settings_actions, "開啟紀錄資料夾", self.open_logs)
+        advanced = ttk.LabelFrame(app.settings_tab, text="進階", padding=px(8))
+        advanced.pack(fill="x", padx=px(8), pady=px(0, 8))
+        self.workflow_group = ttk.Frame(advanced)
+        self.workflow_group.pack(fill="x")
+        ttk.Label(self.workflow_group, text="流程").pack(side="left", padx=px(0, 8))
+        self.workflow_choice = ttk.Menubutton(self.workflow_group, textvariable=self.workflow)
+        self.workflow_choice.pack(side="left", padx=px(4, 0))
+        self.workflow_menu = tk.Menu(self.workflow_choice, tearoff=False)
+        for label in WORKFLOWS.values():
+            self.workflow_menu.add_radiobutton(label=label, value=label, variable=self.workflow,
+                                               command=self.workflow_changed)
+        self.workflow_choice.configure(menu=self.workflow_menu)
         self.notifications = NtfyNotifications(app, settings)
         self.scheduler = QueueSchedule(self)
 
@@ -465,7 +480,7 @@ class TranslationQueue:
 
     def settings(self):
         return dict(bt_path=self.installation.get(), bt_config=self.config.get(),
-                    bt_workflow="parallel",
+                    bt_workflow=self.workflow_mode(),
                     bt_python=self.python.get(), bt_export=self.export.get(), bt_cleanup=self.cleanup.get(),
                     bt_cleanup_result=self.cleanup_result.get(), bt_remove_series=self.remove_series.get(),
                     bt_open_after_completion=self.open_after_completion.get(),
@@ -639,6 +654,13 @@ class TranslationQueue:
             text += "（{0} 項無法計數）".format(unknown)
         return text
 
+    def workflow_mode(self):
+        return next((key for key, label in WORKFLOWS.items() if label == self.workflow.get()), "parallel")
+
+    def workflow_changed(self):
+        self.update_controls()
+        self.app.save_settings()
+
     def update_controls(self):
         self.update_selection_details()
         busy = self.running or self.app.manga_busy
@@ -651,7 +673,8 @@ class TranslationQueue:
         self.app.tools_menu.entryconfigure(self.app.tools_menu.index("清理已匯出快取"),
                                            state="disabled" if busy else "normal")
         resumable = self.running and self.pause_requested.is_set() and not self.stop.is_set()
-        self.start_button.configure(text="繼續佇列" if resumable else "開始執行",
+        self.workflow_choice.configure(state="disabled" if busy else "normal")
+        self.start_button.configure(text="繼續佇列" if resumable else START_TEXT[self.workflow_mode()],
                                     state="normal" if resumable or (not busy and self.start_targets()) else "disabled")
         self.pause_button.configure(
             state="normal" if self.running and not self.stop.is_set() and not self.pause_requested.is_set()
@@ -1080,6 +1103,8 @@ class TranslationQueue:
                 break
 
     def confirm_cleanup(self):
+        if self.workflow_mode() == "prepare":
+            return True
         needs_cleanup = (self.cleanup.get() or self.remove_series.get()
                          or any(j.action == "cleanup" for j in self.active_jobs))
         return not needs_cleanup or messagebox.askyesno(
@@ -1102,8 +1127,11 @@ class TranslationQueue:
                     raise ValueError("請先在 BallonsTranslator 儲存設定並關閉原生介面")
                 self.command()
                 error_tab = self.app.queue_tab
-            exporting = (translate and self.export.get()) or any(job.should_export(self.export.get()) for job in pending)
-            cleaning = (translating and self.cleanup.get()) or any(job.action == "cleanup" for job in pending)
+            preparing = self.workflow_mode() == "prepare"
+            exporting = not preparing and ((translate and self.export.get())
+                                           or any(job.should_export(self.export.get()) for job in pending))
+            cleaning = not preparing and ((translating and self.cleanup.get())
+                                          or any(job.action == "cleanup" for job in pending))
             if cleaning and translating and self.cleanup.get() and not self.export.get():
                 raise ValueError("請先勾選匯出 CBZ，再啟用清理")
             if (exporting or cleaning) and not self.app.komga_path.get().strip():
@@ -1139,8 +1167,11 @@ class TranslationQueue:
     def start_targets(self):
         selected = self.selected_job_ids()
         has_selection = bool(self.tree.selection())
+        # Single-phase workflows only preprocess or translate; export and cleanup wait for a full run.
+        single_phase = self.workflow_mode() != "parallel"
         return tuple(job for job in self.jobs if job.status in READY
-                     and (not has_selection or str(id(job)) in selected))
+                     and (not has_selection or str(id(job)) in selected)
+                     and (not single_phase or job.action == "translate"))
 
     def configure_start(self, jobs):
         if not self.tree.selection():

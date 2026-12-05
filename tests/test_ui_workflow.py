@@ -478,6 +478,32 @@ class WorkflowTests(SharedTkTestCase):
         app = comic.FileAggregatorApp(window)
         self.assertEqual(app.translation_queue.settings()["bt_workflow"], "parallel")
 
+    def test_single_phase_workflows_run_only_translate_jobs(self):
+        q = self.app.translation_queue
+        q.jobs = [Job(self.chapter('Chapter 1'), 'translate'), Job(self.chapter('Chapter 2'), 'export'),
+                  Job(self.chapter('Chapter 3'), 'cleanup')]
+        q.export.set(True)
+        q.cleanup.set(True)
+        self.assertEqual(q.start_button.cget("text"), "開始執行")
+        cases = (("只跑前處理", "prepare", "開始前處理"), ("只翻譯已前處理", "translate", "開始翻譯"),
+                 ("前處理與翻譯並行", "parallel", "開始執行"))
+        for label, mode, text in cases:
+            with self.subTest(mode=mode):
+                q.workflow_menu.invoke(label)
+                self.assertEqual(q.settings()["bt_workflow"], mode)
+                self.assertEqual(comic.load_json(self.settings, {})["bt_workflow"], mode)
+                self.assertEqual(str(q.start_button.cget("text")), text)
+                expected = ['translate', 'export', 'cleanup'] if mode == "parallel" else ['translate']
+                self.assertEqual([job.action for job in q.start_targets()], expected)
+                if mode == "prepare":
+                    with mock.patch('translation_queue.messagebox.askyesno') as ask:
+                        self.assertTrue(q.confirm_cleanup())
+                    ask.assert_not_called()
+        q.running = True
+        q.update_controls()
+        self.assertEqual(str(q.workflow_choice.cget("state")), "disabled")
+        q.running = False
+
     def test_bad_gcs_bucket_points_to_settings_tab(self):
         komga = self.folder / "Komga"
         komga.mkdir()
