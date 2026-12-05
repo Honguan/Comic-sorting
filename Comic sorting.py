@@ -372,14 +372,18 @@ class FileAggregatorApp:
         self.base_path.set(str(base))
         if not self.save_settings():
             return
+        self.start_library_task("正在掃描…", self.scan_worker, (base,), self.poll_scan_events)
+
+    def start_library_task(self, text, worker, args, poll):
+        """Lock the library, show progress and run worker(*args) in a thread that poll() drains."""
         self.set_manga_busy(True)
         self.show_scan_progress("indeterminate")
         self.scan_progress.start(12)
         self.scan_started = time.monotonic()
-        self.scan_status_text.set("正在掃描…")
         self.scan_count = 0
-        threading.Thread(target=self.scan_worker, args=(base,), daemon=True).start()
-        self.root.after(50, self.poll_scan_events)
+        self.scan_status_text.set(text)
+        threading.Thread(target=worker, args=args, daemon=True).start()
+        self.root.after(50, poll)
 
     def refresh_series(self, series_paths):
         """Rescan only the given series after a queue run; fall back to a full scan when needed."""
@@ -387,14 +391,7 @@ class FileAggregatorApp:
         value = self.base_path.get().strip()
         if not base or not value or Path(value).resolve() != base or self.manga_busy:
             return self.load_folders()
-        self.set_manga_busy(True)
-        self.show_scan_progress("indeterminate")
-        self.scan_progress.start(12)
-        self.scan_started = time.monotonic()
-        self.scan_status_text.set("正在更新…")
-        self.scan_count = 0
-        threading.Thread(target=self.scan_worker, args=(base, set(series_paths)), daemon=True).start()
-        self.root.after(50, self.poll_scan_events)
+        self.start_library_task("正在更新…", self.scan_worker, (base, set(series_paths)), self.poll_scan_events)
 
     def source_is_current(self):
         if self.scan_data and self.base_path.get().strip() and Path(self.base_path.get()).resolve() != self.scan_data[0]:
@@ -629,12 +626,8 @@ class FileAggregatorApp:
                 "將移至資源回收筒：\n{0}\n\n範圍：{1}\n成功後才會移除相關佇列項目。\n可至資源回收筒還原。確定繼續嗎？".format(path, scope),
                 parent=self.root, default=messagebox.NO):
             return
-        self.set_manga_busy(True)
-        self.show_scan_progress("indeterminate")
-        self.scan_progress.start(12)
-        self.scan_status_text.set("正在移至資源回收筒：{0}".format(path.name))
-        threading.Thread(target=self.delete_folder_worker, args=(path, base), daemon=True).start()
-        self.root.after(50, self.poll_events)
+        self.start_library_task("正在移至資源回收筒：{0}".format(path.name), self.delete_folder_worker,
+                                (path, base), self.poll_events)
 
     def delete_folder_worker(self, path, base):
         try:
@@ -744,14 +737,9 @@ class FileAggregatorApp:
                 "只清理已完整匯出且 CBZ 驗證通過的 mask / inpainted。\n未匯出、檔案已變更或驗證失敗的章節會保留。\n清理無法復原，確定繼續？"
                 + self.translation_queue.extra_cleanup_text() + "\n\n" + str(root.resolve()), parent=self.root):
             return
-        self.set_manga_busy(True)
-        self.show_scan_progress("indeterminate")
-        self.scan_progress.start(12)
-        self.scan_status_text.set("正在清理 mask / inpainted…")
-        threading.Thread(target=self.cleanup_worker, args=(
+        self.start_library_task("正在清理 mask / inpainted…", self.cleanup_worker, (
             root, output, self.translation_queue.cleanup_result.get(), self.translation_queue.remove_series.get()),
-            daemon=True).start()
-        self.root.after(50, self.poll_events)
+            self.poll_events)
 
     def cleanup_worker(self, root, output, include_result=False, remove_series=False):
         try:
@@ -775,6 +763,7 @@ class FileAggregatorApp:
     def poll_events(self):
         done = False
         rescan = False
+        touched = None  # Series to rescan after a delete; None rescans the whole library.
         while True:
             try:
                 event = self.events.get_nowait()
@@ -792,6 +781,8 @@ class FileAggregatorApp:
                     messagebox.showerror("移至資源回收筒失敗", f"{event[1]}\n\n{event[2]}", parent=self.root)
                 done = True
                 rescan = True
+                # A deleted series drops out; a deleted chapter or merged folder refreshes its series.
+                touched = {event[1] if event[1] in self.series_groups else event[1].parent}
             elif event[0] == "cleanup_done":
                 _, (folders, removed, errors), *series = event
                 series_removed, series_kept = series if series else (0, 0)
@@ -819,7 +810,7 @@ class FileAggregatorApp:
         if done:
             self.set_manga_busy(False)
             if rescan:
-                self.load_folders()
+                self.refresh_series(touched) if touched else self.load_folders()
         else:
             self.root.after(50, self.poll_events)
 

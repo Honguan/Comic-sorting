@@ -1817,11 +1817,13 @@ class WorkflowTests(SharedTkTestCase):
         # Changing selection after opening the menu must not change the target.
         tree.selection_set(next(key for key, (_, value) in self.app.tree_items.items() if value == first))
         with mock.patch.object(comic.messagebox, "askyesno", return_value=True), \
-                mock.patch.object(comic.messagebox, "showerror") as error:
+                mock.patch.object(comic.messagebox, "showerror") as error, \
+                mock.patch.object(self.app, "scan_folder_data", side_effect=AssertionError("full library rescan")):
             self.app.folder_context_menu.invoke(0)
             wait_for_idle()
             error.assert_not_called()
         self.assertFalse(second.exists())
+        self.assertEqual([Path(item[0]) for item in self.app.folders], [other, first, third])
         self.assertEqual((trash / "Chapter 2/result/1.png").read_bytes(), b"image")
         self.assertEqual([job.path for job in q.jobs], [first, third, other])
         self.assertNotIn(second, [path for _, path in self.app.tree_items.values()])
