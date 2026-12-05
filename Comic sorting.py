@@ -14,7 +14,7 @@ from translation_queue import TranslationQueue
 from gcs_upload import GcsUploadPanel
 from app_logging import configure_logging, logger, log_path, redact
 import ui_theme
-from ui_theme import apply_theme, autohide, px
+from ui_theme import TreeTooltip, apply_theme, autohide, px
 from ui_interactions import LibraryTree, bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text
 from comic_core import (
     IMAGE_EXTENSIONS, FOLDER_KINDS, chapter_number, folder_kind, image_files, translation_status,
@@ -168,6 +168,7 @@ class FileAggregatorApp:
         vertical = ttk.Scrollbar(list_frame, command=self.folder_tree.yview)
         horizontal = ttk.Scrollbar(list_frame, orient="horizontal", command=self.folder_tree.xview)
         self.folder_tree.configure(yscrollcommand=vertical.set, xscrollcommand=autohide(horizontal))
+        self.folder_tooltip = TreeTooltip(self.folder_tree)
         self.folder_tree.grid(row=0, column=0, sticky="nsew")
         vertical.grid(row=0, column=1, sticky="ns")
         horizontal.grid(row=1, column=0, sticky="ew")

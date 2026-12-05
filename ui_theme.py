@@ -2,6 +2,7 @@
 import ctypes
 import sys
 from pathlib import Path
+import tkinter as tk
 from tkinter import font, ttk
 
 FONT_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "fonts" / "Iansui-Regular.ttf"
@@ -25,6 +26,55 @@ def autohide(scrollbar):
             scrollbar.grid()
         scrollbar.set(first, last)
     return update
+
+
+class TreeTooltip:
+    """Show a row's full tree-column text near the pointer when the column is too narrow for it."""
+
+    def __init__(self, tree, delay=500):
+        self.tree, self.delay, self.item, self.after, self.tip = tree, delay, None, None, None
+        tree.bind("<Motion>", self.motion, add="+")
+        for sequence in ("<Leave>", "<ButtonPress>", "<MouseWheel>"):
+            tree.bind(sequence, self.hide, add="+")
+
+    def truncated(self, item):
+        bbox = self.tree.bbox(item, "#0")
+        if not bbox:
+            return False
+        depth, parent = 1, self.tree.parent(item)
+        while parent:
+            depth, parent = depth + 1, self.tree.parent(parent)
+        style = ttk.Style(self.tree)
+        indent = int(float(style.lookup("Treeview", "indent") or 20))
+        measure = font.Font(root=self.tree, font=style.lookup("Treeview", "font") or "TkDefaultFont").measure
+        return measure(self.tree.item(item, "text")) + depth * indent > bbox[2]
+
+    def motion(self, event):
+        item = self.tree.identify_row(event.y) if self.tree.identify_column(event.x) == "#0" else ""
+        if item == self.item:
+            return
+        self.hide()
+        self.item = item
+        if item and self.truncated(item):
+            self.after = self.tree.after(self.delay, lambda: self.show(event.x_root, event.y_root))
+
+    def show(self, x, y):
+        self.after = None
+        self.tip = tk.Toplevel(self.tree)
+        self.tip.overrideredirect(True)
+        self.tip.attributes("-topmost", True)
+        ttk.Label(self.tip, text=self.tree.item(self.item, "text"), padding=px(8, 4), background="#ffffff",
+                  borderwidth=1, relief="solid").pack()
+        self.tip.geometry(f"+{x + px(12)}+{y + px(16)}")
+
+    def hide(self, _event=None):
+        if self.after is not None:
+            self.tree.after_cancel(self.after)
+            self.after = None
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+        self.item = None
 
 
 def load_bundled_font():

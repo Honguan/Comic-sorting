@@ -220,6 +220,30 @@ class WorkflowTests(unittest.TestCase):
             self.root.update()
             self.assertFalse(bar.winfo_ismapped())
 
+    def test_truncated_tree_names_show_full_text_on_hover(self):
+        self.root.geometry('1024x780')
+        self.root.deiconify()
+        self.root.update()
+        tree = self.app.folder_tree
+        tree.delete(*tree.get_children())
+        long_name = '1. ' + '很長的漫畫名稱' * 12
+        long_item, short_item = tree.insert('', 'end', text=long_name), tree.insert('', 'end', text='2. 短')
+        self.root.update()
+        tip = self.app.folder_tooltip
+        for item, expected in ((long_item, long_name), (short_item, None)):
+            x, y, _width, height = tree.bbox(item, '#0')
+            tree.event_generate('<Motion>', x=x + 30, y=y + height // 2)
+            self.assertEqual(tip.item, item)
+            if expected is None:
+                self.assertIsNone(tip.after)
+                continue
+            self.assertIsNotNone(tip.after)
+            tip.show(0, 0)
+            self.assertEqual(tip.tip.winfo_children()[0].cget('text'), expected)
+            tree.event_generate('<Leave>')
+            self.assertIsNone(tip.tip)
+            self.assertIsNone(tip.item)
+
     def test_retry_failures_selects_only_failed_and_warning_without_starting(self):
         q = self.app.translation_queue
         statuses = ('done', 'failed', 'done_warning', 'pending', 'cancelled', 'blocked')
