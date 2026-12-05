@@ -101,7 +101,7 @@ def md5_base64(path, stop):
     return base64.b64encode(digest.digest()).decode('ascii')
 
 
-CONTENT_TYPES = {'.cbz': 'application/vnd.comicbook+zip', '.json': 'application/json'}
+CONTENT_TYPES = {'.cbz': 'image/cbz', '.json': 'application/json'}
 
 
 class GcsClient:

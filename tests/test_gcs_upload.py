@@ -107,7 +107,7 @@ class GcsUploadTests(unittest.TestCase):
         self.assertTrue(self.source.is_dir())
 
     def test_uploads_declare_content_type(self):
-        for rel, expected in (('作品 A/第1話.cbz', 'application/vnd.comicbook+zip'),
+        for rel, expected in (('作品 A/第1話.cbz', 'image/cbz'),
                               ('作品 A/series.json', 'application/json')):
             path = self.source / rel
             self.client.upload('manga-komga', rel, path, path.stat().st_size, threading.Event())
