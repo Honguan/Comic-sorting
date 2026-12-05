@@ -38,7 +38,7 @@ class GcsUploadPanel:
             entry = ttk.Entry(row, textvariable=variable)
             entry.pack(side='left', fill='x', expand=True)
             entry.bind('<FocusOut>', lambda _event: self.save())
-        ttk.Label(form, text='上傳來源為 Komga 輸出路徑；佇列是否上傳由主佇列的「上傳 GCS」決定。',
+        ttk.Label(form, text='上傳來源為 Komga 輸出路徑；佇列是否上傳由上方「處理步驟」的「上傳 GCS」決定。',
                   style='Muted.TLabel').pack(anchor='w', pady=px(2))
         ttk.Checkbutton(form, text='上傳並驗證成功後刪除本機檔案', variable=self.delete,
                         command=self.save).pack(anchor='w', pady=px(2))

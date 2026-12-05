@@ -103,8 +103,11 @@ class TranslationQueue:
 
     def build_settings_panel(self, settings):
         app = self.app
+        self.steps_box = ttk.LabelFrame(self.settings_tab, text="處理步驟", padding=px(8))
+        # First in the settings tab: it is the setting changed most often.
+        self.steps_box.pack(fill="x", padx=px(8), pady=px(8, 0), before=self.settings_tab.winfo_children()[0])
         config_box = ttk.LabelFrame(self.settings_tab, text="BallonsTranslator", padding=px(8))
-        config_box.pack(fill="x", padx=px(8), pady=px(8))
+        config_box.pack(fill="x", padx=px(8), pady=px(0, 8))
         for title, variable, directory in (("安裝路徑", self.installation, True),
                                           ("設定檔", self.config, False),
                                           ("Python（空白使用內附環境）", self.python, False)):
@@ -165,7 +168,7 @@ class TranslationQueue:
                                     ("upload", "上傳 GCS", app.gcs_upload.auto), ("cleanup", "清理快取", self.cleanup),
                                     ("cleanup_result", "連同 result", self.cleanup_result),
                                     ("remove_series", "整部完成後移除作品", self.remove_series)):
-            button = ttk.Checkbutton(app.enqueue_steps, text=text, variable=variable,
+            button = ttk.Checkbutton(self.steps_box, text=text, variable=variable,
                                      command=self.output_options_changed)
             button.grid(row=len(self.step_buttons) // 3, column=len(self.step_buttons) % 3, sticky="w", padx=px(0, 12))
             self.step_buttons[key] = button
@@ -175,7 +178,7 @@ class TranslationQueue:
             columns = max(1, min(3, event.width // widest))
             for index, button in enumerate(self.step_buttons.values()):
                 button.grid_configure(row=index // columns, column=index % columns)
-        app.enqueue_steps.bind("<Configure>", reflow_steps)
+        self.steps_box.bind("<Configure>", reflow_steps)
 
     def build_options_menu(self, row):
         options = ttk.Menubutton(row, text="選項")
@@ -301,9 +304,7 @@ class TranslationQueue:
         elapsed_row.pack(fill="x", pady=px(2, 0))
         details_row.pack(fill="x")
         progress_grid = ttk.Frame(footer)
-        self.show_progress = tk.BooleanVar(value=False)
-        self.apply_progress = lambda: (progress_grid.pack(fill="x", pady=px(4, 0), before=details_row)
-                                       if self.show_progress.get() else progress_grid.pack_forget())
+        progress_grid.pack(fill="x", pady=px(4, 0), before=details_row)
         stage_label = ttk.Label(elapsed_row, textvariable=self.label, width=1, wraplength=px(300))
         stage_label.pack(side="left", fill="x", expand=True, padx=px(0, 8))
         stage_label.bind("<Configure>", lambda event: stage_label.configure(wraplength=event.width)
@@ -314,12 +315,12 @@ class TranslationQueue:
         self.elapsed_label = tk.StringVar(value='00:00:00')
         ttk.Label(elapsed_row, text="本次耗時" + "：").pack(side="left")
         ttk.Label(elapsed_row, textvariable=self.elapsed_label).pack(side="left")
-        self.view_button = ttk.Menubutton(details_row, text="檢視")
-        self.navigation_buttons = (self.operations_button, self.view_button)
+        self.history_button = ttk.Button(details_row, text="歷史紀錄", command=self.open_history, width=0)
+        self.zoom_button = ttk.Button(details_row, text="放大佇列", command=self.toggle_zoom, width=0)
+        self.navigation_buttons = (self.operations_button, self.history_button, self.zoom_button)
         self.footer_buttons = (self.start_button, self.pause_button, self.stop_button)
         for button in (*self.footer_buttons, self.operations_button):
             button.pack_forget()
-        self.build_view_menu()
 
     def build_stage_progress(self, progress_grid):
         progress_grid.columnconfigure(2, weight=1)
@@ -332,7 +333,7 @@ class TranslationQueue:
         self.time_labels = {}
         for row, name in enumerate(BT_STAGES):
             ttk.Label(progress_grid, text=name).grid(row=row, column=0, sticky="w", padx=px(0, 8))
-            self.bt_bars[name] = ttk.Progressbar(progress_grid, length=px(120))
+            self.bt_bars[name] = ttk.Progressbar(progress_grid, length=px(60))
             self.bt_bars[name].grid(row=row, column=1, sticky="ew", pady=px(2), padx=px(0, 8))
             self.bt_labels[name] = tk.StringVar()
             detail = ttk.Label(progress_grid, textvariable=self.bt_labels[name], width=1,
@@ -340,20 +341,16 @@ class TranslationQueue:
             detail.grid(row=row, column=2, sticky="ew")
             detail.bind("<Configure>", lambda event, label=detail: label.configure(wraplength=event.width)
                         if event.width > 100 and not self.app.pane_zoom.animating else None)
-            self.time_labels[name] = tk.StringVar(value="累計耗時：{0}".format('—'))
+            self.time_labels[name] = tk.StringVar(value="累計 —")
             ttk.Label(progress_grid, textvariable=self.time_labels[name], style="Muted.TLabel").grid(
                 row=row, column=3, sticky="e", padx=px(8, 0))
 
-    def build_view_menu(self):
-        app = self.app
-        self.view_menu = tk.Menu(self.view_button, tearoff=False)
-        self.view_menu.add_checkbutton(label="各階段進度", variable=self.show_progress, command=self.apply_progress)
-        self.view_menu.add_command(label="歷史紀錄", command=self.open_history)
-        self.view_menu.add_separator()
-        self.view_menu.add_command(label="放大佇列", command=app.pane_zoom.toggle)
-        self.view_menu.configure(postcommand=lambda: self.view_menu.entryconfigure(
-            "end", label="還原佇列大小" if app.pane_zoom.zoomed else "放大佇列"))
-        self.view_button.configure(menu=self.view_menu)
+    def toggle_zoom(self):
+        self.app.pane_zoom.toggle()
+        self.sync_zoom_button()
+
+    def sync_zoom_button(self):
+        self.zoom_button.configure(text="還原佇列大小" if self.app.pane_zoom.zoomed else "放大佇列")
 
     def restore_jobs(self, records):
         for record in records if isinstance(records, list) else []:
@@ -367,10 +364,6 @@ class TranslationQueue:
             elif status not in STATUSES:
                 status = "pending"
             self.jobs.append(Job(Path(record["path"]).resolve(), record["action"], status, error))
-
-    def toggle_progress(self):
-        self.show_progress.set(not self.show_progress.get())
-        self.apply_progress()
 
     def open_history(self):
         if self.history_window and self.history_window.winfo_exists():
@@ -527,7 +520,7 @@ class TranslationQueue:
             if eta and all(part.isdigit() for part in eta.split(':')):
                 remaining = elapsed_text(sum(int(part) * 60 ** index
                                              for index, part in enumerate(reversed(eta.split(':')))))
-            template = "{0}%｜{1}/{2} 頁｜剩餘 {3}"
+            template = "{1}/{2} 頁｜剩餘 {3}"
             complete = percent >= 100 and (current is None or total is None or current >= total)
             waiting = not percent and not current
             state = "完成" if complete else terminal
@@ -535,15 +528,14 @@ class TranslationQueue:
                 state = "未執行" if terminal in ("已停止", "失敗") else "待執行"
             if state:
                 remaining = state
-                template = "{0}%｜{1}/{2} 頁｜狀態 {3}"
+                template = "{1}/{2} 頁｜{3}"
             text = template.format(percent, f"{current:,}" if current is not None else "—",
                                    f"{total:,}" if total is not None else "—", remaining)
             seconds = self.bt_elapsed[name]
-            average = '—'
             if current and seconds is not None:
                 # tqdm reports whole seconds; zero elapsed is an upper bound, not zero processing time.
                 average = '<1.00' if seconds == 0 else '<0.01' if seconds / current < .01 else f'{seconds / current:.2f}'
-            text += '｜' + "平均：{0} 秒／頁".format(average)
+                text += "｜{0} 秒／頁".format(average)
         self.bt_labels[name].set(text)
 
     def fit_columns(self, event):
@@ -1225,7 +1217,7 @@ class TranslationQueue:
         self.started_at = time.monotonic()
         self.elapsed_label.set('00:00:00')
         for label in self.time_labels.values():
-            label.set("累計耗時：{0}".format('—'))
+            label.set("累計 —")
         self.stop.clear()
         self.failure = None
         self.pause_requested.clear()
@@ -1285,9 +1277,15 @@ class TranslationQueue:
                 if self.bt_job_indices.get(name) == index:
                     self.show_bt_progress(name, STATUSES[job.status])
         if phase and any(self.bt_job_indices.get(name) == index for name in names):
-            self.phase_jobs[phase] = str(job.path.parent.name + '/' + job.path.name) if job.status == "running" else '—'
-            self.label.set("佇列停止中" if self.stop.is_set() else "前處理：{0}｜翻譯：{1}".format(
-                self.phase_jobs.get('prepare', '—'), self.phase_jobs.get('translate', '—')))
+            self.phase_jobs[phase] = job.path.name if job.status == "running" else '—'
+            if phase == 'translate':
+                self.phase_jobs['step'] = ''
+            self.show_phase_label()
+
+    def show_phase_label(self):
+        step = self.phase_jobs.get('step')
+        self.label.set("佇列停止中" if self.stop.is_set() else "前處理：{0}｜翻譯：{1}{2}".format(
+            self.phase_jobs.get('prepare', '—'), self.phase_jobs.get('translate', '—'), f"（{step}）" if step else ""))
 
     def poll(self):
         if self.running and self.started_at is not None:
@@ -1336,7 +1334,7 @@ class TranslationQueue:
                 _, index, name, seconds = event
                 self.stage_times[index, name] = max(seconds, self.stage_times.get((index, name), 0))
                 total = sum(value for (_, stage), value in self.stage_times.items() if stage == name)
-                self.time_labels[name].set("累計耗時：{0}".format(elapsed_text(total)))
+                self.time_labels[name].set("累計 {0}".format(elapsed_text(total)))
                 self.bt_elapsed[name] = seconds
                 self.show_bt_progress(name)
             elif event[0] == "job_time" and self.history_run is not None:
@@ -1355,7 +1353,13 @@ class TranslationQueue:
                 self.bt_elapsed[name] = None  # Only pair page counts with timing from the same progress report.
                 self.show_bt_progress(name)
             elif event[0] == "stage":
-                if phase is None and not self.stop.is_set():
+                if phase is not None:
+                    # Export and upload run after translation; name them on the status line instead of a bar.
+                    self.phase_jobs['step'] = ('' if event[2] >= 100 else
+                                               "上傳 GCS" if event[1] == "上傳" else f"{event[1]} {event[2]}%")
+                    self.show_phase_label()
+                    continue
+                if not self.stop.is_set():
                     self.label.set(f"{event[1]}: {event[2]}%")
                 self.stage.pack(fill="x", after=self.total)
                 self.stage.configure(value=event[2])

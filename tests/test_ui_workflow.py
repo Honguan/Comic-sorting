@@ -121,9 +121,16 @@ class WorkflowTests(SharedTkTestCase):
         q.poll()
         self.assertEqual(q.bt_progress['Translation'][:3], (50, 5, 10))
         self.assertEqual(q.bt_progress['OCR'][2], 20)
-        self.assertIn('Manga/Chapter 1', q.label.get())
-        self.assertIn('Manga/Chapter 2', q.label.get())
+        self.assertEqual(q.label.get(), '前處理：Chapter 2｜翻譯：Chapter 1')
         self.assertEqual(q.tree.set(str(id(q.jobs[1])), 'status'), '前處理中')
+        # Export and upload of the translated chapter show on the status line, not as another bar.
+        for event, label in [(('stage', '匯出', 40), '前處理：Chapter 2｜翻譯：Chapter 1（匯出 40%）'),
+                             (('stage', '上傳', 0), '前處理：Chapter 2｜翻譯：Chapter 1（上傳 GCS）'),
+                             (('stage', '上傳', 100), '前處理：Chapter 2｜翻譯：Chapter 1')]:
+            q.events.put(('phase_event', 'translate', event))
+            q.poll()
+            self.assertEqual(q.label.get(), label)
+            self.assertFalse(q.stage.winfo_ismapped())
 
     def test_failure_summary_updates_from_events(self):
         q = self.app.translation_queue
@@ -1101,11 +1108,10 @@ class WorkflowTests(SharedTkTestCase):
         with mock.patch('translation_queue.messagebox.showerror') as error:
             self.assertFalse(q.validate())
         self.assertIn('Komga', error.call_args.args[1])
-        history = q.view_menu.index('歷史紀錄')
-        q.view_menu.invoke(history)
+        q.history_button.invoke()
         window = q.history_window
         window.withdraw()
-        q.view_menu.invoke(history)
+        q.history_button.invoke()
         self.root.update_idletasks()
         self.assertIs(q.history_window, window)
         self.assertEqual(window.state(), 'normal')
@@ -2168,13 +2174,12 @@ class WorkflowTests(SharedTkTestCase):
         try:
             root, q = case.root, case.app.translation_queue
             root.deiconify()
-            q.toggle_progress()
             popup = q.bt_bars['OCR'].winfo_toplevel()
             popup.geometry('760x340')
             for name, eta in zip(q.bt_bars, ('12:34', '25:01:01', None, '00:00')):
                 q.bt_progress[name] = (10, 1234, 12340, eta, True)
                 q.bt_elapsed[name] = 100
-                q.time_labels[name].set('累計耗時：{0}'.format('25:01:01'))
+                q.time_labels[name].set('累計 25:01:01')
                 q.show_bt_progress(name)
             root.update()
             self.assertIn('00:12:34', q.bt_labels['Text Detection'].get())
@@ -2182,7 +2187,7 @@ class WorkflowTests(SharedTkTestCase):
             self.assertIn('估算中', q.bt_labels['Inpaint'].get())
             self.assertIn('1,234/12,340', q.bt_labels['Translation'].get())
             q.show_bt_progress('Translation', '失敗')
-            self.assertIn('{0}%｜{1}/{2} 頁｜狀態 {3}'.format(10, '1,234', '12,340', '失敗'),
+            self.assertIn('{0}/{1} 頁｜{2}'.format('1,234', '12,340', '失敗'),
                           q.bt_labels['Translation'].get())
             for widget in q.bt_bars['OCR'].master.winfo_children():
                 self.assertTrue(widget.winfo_ismapped())
@@ -2222,7 +2227,7 @@ class WorkflowTests(SharedTkTestCase):
             self.assertEqual(self.root.clipboard_get(), content)
             text.yview_moveto(1)
             self.assertGreater(text.yview()[0], 0)
-        self.assertTrue(q.view_button.winfo_ismapped())
+        self.assertTrue(q.history_button.winfo_ismapped())
 
 
     def test_main_actions_fit_small_windows(self):
@@ -2240,9 +2245,9 @@ class WorkflowTests(SharedTkTestCase):
             root.geometry('820x640')
             root.deiconify()
             root.update()
-            widgets = (app.library_menu, app.enqueue_button, *q.step_buttons.values(),
+            widgets = (app.library_menu, app.enqueue_button,
                        q.start_button, q.pause_button, q.stop_button,
-                       q.operations_button, q.view_button)
+                       q.operations_button, q.history_button, q.zoom_button)
             self.assertTrue(q.tree.bbox(str(id(q.jobs[-1]))))  # every queued job stays visible
             for widget in widgets:
                 self.assertTrue(widget.winfo_ismapped())
@@ -2259,7 +2264,7 @@ class WorkflowTests(SharedTkTestCase):
             self.assertTrue(app.enqueue_button.winfo_ismapped())
             app.panes.sashpos(0, 430)
             root.update()
-            for widget in (app.enqueue_button, *q.step_buttons.values(), q.view_button):
+            for widget in (app.enqueue_button, q.history_button, q.zoom_button):
                 self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
                 self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
                                      root.winfo_rootx() + root.winfo_width())
@@ -2296,7 +2301,7 @@ class WorkflowTests(SharedTkTestCase):
         self.app.work_tabs.select(self.app.queue_tab)
         self.root.update()
         self.root.update_idletasks()
-        footer = self.app.translation_queue.view_button
+        footer = self.app.translation_queue.history_button
         self.assertTrue(footer.winfo_ismapped())
         self.assertLessEqual(footer.winfo_rooty() - self.root.winfo_rooty() + footer.winfo_reqheight(), 780)
         self.assertEqual(len(self.app.work_tabs.tabs()), 3)
@@ -2377,21 +2382,21 @@ class WorkflowTests(SharedTkTestCase):
         self.root.update()
         before = q.tree.winfo_width()
         ratio = panes.sashpos(0) / panes.winfo_width()
+        self.assertEqual(q.zoom_button.cget('text'), '放大佇列')
         with self.fake_sash_clock() as (advance, finish):
-            self.app.pane_zoom.toggle()
+            q.zoom_button.invoke()
+            self.assertEqual(q.zoom_button.cget('text'), '還原佇列大小')
             self.assertIsNotNone(self.app.pane_zoom.after)
             finish()
             self.assertEqual(panes.sashpos(0), 0)
             self.assertGreater(q.tree.winfo_width(), before)
-            q.toggle_progress()
-            self.root.update()
-            self.assertEqual(panes.sashpos(0), 0)
+            self.assertTrue(q.bt_bars['OCR'].winfo_ismapped())
             self.assertTrue(q.tree.winfo_ismapped())
-            q.toggle_progress()
             self.root.geometry('900x700')
             self.root.update()
             self.assertEqual(panes.sashpos(0), 0)
-            self.app.pane_zoom.toggle()
+            q.zoom_button.invoke()
+            self.assertEqual(q.zoom_button.cget('text'), '放大佇列')
             finish()
             self.assertAlmostEqual(panes.sashpos(0) / panes.winfo_width(), ratio, delta=.01)
             # Rapid reversal resumes from the current frame and restores the same ratio.
@@ -2433,26 +2438,20 @@ class WorkflowTests(SharedTkTestCase):
         panes.sashpos(0, 335)
         self.root.update()
         initial = (panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height())
-        for _ in range(2):
-            q.view_menu.invoke(q.view_menu.index('各階段進度'))
-            self.root.update()
-            self.assertTrue(q.bt_bars['OCR'].master.winfo_ismapped())
-            self.assertTrue(self.app.enqueue_button.winfo_ismapped())
-            grid = q.bt_bars['OCR'].master
-            # The inline section takes its height from the queue list only, never from the library or steps.
-            self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()),
-                             (initial[0], initial[1], initial[2] - grid.winfo_height() - ui_theme.px(4)))
-            self.assertEqual(q.view_menu.entrycget(q.view_menu.index('各階段進度'), 'label'), '各階段進度')
-            self.assertTrue(q.show_progress.get())
-            q.toggle_progress()
-            self.root.update()
-            self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()), initial)
-        q.open_history()
+        # Stage progress is always shown inline, between the queue list and the footer buttons.
+        grid = q.bt_bars['OCR'].master
+        self.assertTrue(grid.winfo_ismapped())
+        self.assertTrue(self.app.enqueue_button.winfo_ismapped())
+        self.assertLess(q.tree.winfo_rooty(), grid.winfo_rooty())
+        self.assertLess(grid.winfo_rooty(), q.history_button.winfo_rooty())
+        q.history_button.invoke()
         self.root.update()
         self.assertTrue(q.history_window.winfo_exists())
+        q.history_window.withdraw()
+        self.assertEqual((panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height()), initial)
 
 
-    def test_progress_section_collapses_and_keeps_receiving_updates(self):
+    def test_progress_section_stays_open_and_keeps_receiving_updates(self):
         q = self.app.translation_queue
         self.root.geometry('980x720')
         self.root.deiconify()
@@ -2461,29 +2460,18 @@ class WorkflowTests(SharedTkTestCase):
         self.app.panes.sashpos(0, 120)
         self.root.update()
         progress_grid = q.bt_bars['OCR'].master
-        self.assertFalse(progress_grid.winfo_ismapped())
-        collapsed_height = q.tree.winfo_height()
-        q.toggle_progress()
-        self.root.update()
         self.assertTrue(progress_grid.winfo_ismapped())
         self.assertTrue(q.tree.winfo_ismapped())
-        expanded_height = q.tree.winfo_height()
         self.app.set_manga_busy(True)
         q.running, q.started_at = True, 100
-        self.assertFalse(q.view_button.instate(['disabled']))
-        q.toggle_progress()
-        self.root.update()
-        self.assertFalse(progress_grid.winfo_ismapped())
-        self.assertLess(expanded_height, collapsed_height)
-        self.assertEqual(q.tree.winfo_height(), collapsed_height)
-        self.assertTrue(q.view_button.winfo_ismapped())
+        self.assertFalse(q.history_button.instate(['disabled']))
+        self.assertTrue(q.history_button.winfo_ismapped())
         for event in [('bt_progress', 'OCR', 50, 24, 48, '01:00'),
                       ('stage_time', 0, 'OCR', 60),
                       ('stage', '匯出', 10), ('done',)]:
             q.events.put(event)
         with mock.patch('translation_queue.time.monotonic', return_value=220):
             q.poll()
-        q.toggle_progress()
         self.root.update_idletasks()
         self.assertTrue(progress_grid.winfo_ismapped())
         self.assertEqual(q.bt_bars['OCR']['value'], 50)
@@ -2492,12 +2480,9 @@ class WorkflowTests(SharedTkTestCase):
         self.assertIn('00:02:00', q.elapsed_label.get())
         self.assertTrue(q.stage.winfo_ismapped())
 
-    def test_window_size_survives_close_and_sections_restart_collapsed(self):
+    def test_window_size_survives_close_and_progress_restarts_open(self):
         self.root.geometry('900x700')
         self.root.deiconify()
-        self.root.update()
-        q = self.app.translation_queue
-        q.toggle_progress()
         self.root.update()
         self.app.close()
         saved = comic.load_json(self.settings, {})
@@ -2508,7 +2493,7 @@ class WorkflowTests(SharedTkTestCase):
         self.root.update()
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (900, 700))
         q = self.app.translation_queue
-        self.assertFalse(q.bt_bars['OCR'].master.winfo_ismapped())
+        self.assertTrue(q.bt_bars['OCR'].master.winfo_ismapped())
     def test_secondary_actions_add_path_summary_komga_and_ntfy_url(self):
         import translation_queue
         q = self.app.translation_queue
@@ -2520,9 +2505,8 @@ class WorkflowTests(SharedTkTestCase):
         with mock.patch.object(translation_queue.filedialog, 'askdirectory', return_value=str(chapter)):
             q.add_directory()
         self.assertEqual([job.path for job in q.jobs], [chapter])
-        labels = [q.view_menu.entrycget(i, 'label') for i in range(q.view_menu.index('end') + 1)
-                  if q.view_menu.type(i) != 'separator']
-        self.assertNotIn('佇列摘要', labels)  # the full summary is shown in the footer instead
+        # Only History and Zoom remain next to Operations; the full summary is shown in the footer.
+        self.assertEqual([button.cget('text') for button in q.navigation_buttons[1:]], ['歷史紀錄', '放大佇列'])
         self.assertTrue(q.summary_preview.get().startswith('佇列 1 項 · 待執行 1'))
         komga = self.folder / 'Komga'
         with mock.patch.object(comic.filedialog, 'askdirectory', return_value=str(komga)):
@@ -2781,7 +2765,7 @@ class WorkflowTests(SharedTkTestCase):
         self.root.withdraw()
         self.app = comic.FileAggregatorApp(self.root)
         q = self.app.translation_queue
-        q.view_menu.invoke(q.view_menu.index('歷史紀錄'))
+        q.history_button.invoke()
         window = q.history_window
         self.assertEqual(len(window.tree.get_children()), 1)
         batch = window.tree.get_children()[0]
@@ -2804,7 +2788,7 @@ class WorkflowTests(SharedTkTestCase):
         window.refresh()
         self.assertEqual(len(window.tree.get_children()), 1)
         self.app.set_manga_busy(True)
-        self.assertFalse(q.view_button.instate(['disabled']))
+        self.assertFalse(q.history_button.instate(['disabled']))
         self.app.set_manga_busy(False)
 
     def test_history_save_failure_prevents_start_and_preserves_failed_checkpoint_for_retry(self):
@@ -2877,7 +2861,7 @@ class WorkflowTests(SharedTkTestCase):
             clock.return_value = 1000
             q.poll()
             self.assertIn('00:00:05', q.elapsed_label.get())
-            self.assertIn('平均：2.50 秒／頁', q.bt_labels['OCR'].get())
+            self.assertIn('｜2.50 秒／頁', q.bt_labels['OCR'].get())
             stored = find_runs(self.app.history_path)
             self.assertEqual(len(stored), 1)
             self.assertEqual(stored[0]['status'], 'running')
@@ -2938,14 +2922,14 @@ class WorkflowTests(SharedTkTestCase):
                       ('status', 1, 'cancelled', 'stop')]:
             q.events.put(event)
         q.poll()
-        self.assertIn('狀態 完成', q.bt_labels['Text Detection'].get())
-        self.assertIn('狀態 已停止', q.bt_labels['OCR'].get())
+        self.assertIn('｜完成', q.bt_labels['Text Detection'].get())
+        self.assertIn('｜已停止', q.bt_labels['OCR'].get())
         self.assertNotIn('剩餘', q.bt_labels['OCR'].get())
-        self.assertIn('狀態 未執行', q.bt_labels['Translation'].get())
+        self.assertIn('｜未執行', q.bt_labels['Translation'].get())
         # A late report for this same stopped worker must not restore its ETA.
         q.events.put(('bt_progress', 'OCR', 60, 6, 10, '00:20'))
         q.poll()
-        self.assertIn('狀態 已停止', q.bt_labels['OCR'].get())
+        self.assertIn('｜已停止', q.bt_labels['OCR'].get())
 
     def test_phase_crash_reports_failure_instead_of_manual_stop(self):
         first = self.chapter('Chapter 1')
@@ -3000,16 +2984,16 @@ class WorkflowTests(SharedTkTestCase):
         self.assertIn('剩餘 00:00:30', q.bt_labels['OCR'].get())
         q.events.put(('phase_event', 'prepare', ('status', 1, 'failed', 'error')))
         q.poll()
-        self.assertIn('狀態 失敗', q.bt_labels['OCR'].get())
+        self.assertIn('｜失敗', q.bt_labels['OCR'].get())
         self.assertIn('剩餘 00:00:30', q.bt_labels['Translation'].get())
         q.events.put(('paused', 130))
         q.poll()
-        self.assertIn('狀態 已暫停', q.bt_labels['Translation'].get())
-        self.assertIn('狀態 失敗', q.bt_labels['OCR'].get())
+        self.assertIn('｜已暫停', q.bt_labels['Translation'].get())
+        self.assertIn('｜失敗', q.bt_labels['OCR'].get())
         q.events.put(('resumed', 30))
         q.poll()
         self.assertIn('剩餘 00:00:30', q.bt_labels['Translation'].get())
-        self.assertIn('狀態 失敗', q.bt_labels['OCR'].get())
+        self.assertIn('｜失敗', q.bt_labels['OCR'].get())
         q.request_stop()
         self.assertIn('停止中', q.label.get())
         q.events.put(('stage', 'Translation', 60))
@@ -3038,34 +3022,37 @@ class WorkflowTests(SharedTkTestCase):
         self.assertIn("90/100", q.bt_labels["Text Detection"].get())
         self.assertIn("12:34", q.bt_labels["Translation"].get())
         for name, average in zip(BT_STAGES, ('0.50', '2.50', '<1.00', '180.00')):
-            self.assertIn(f'平均：{average} 秒／頁', q.bt_labels[name].get())
+            self.assertIn(f'｜{average} 秒／頁', q.bt_labels[name].get())
         q.events.put(("status", 0, "cancelled", "stop"))
         q.poll()
         self.assertIn("已停止", q.bt_labels["Translation"].get())
         self.assertNotIn("12:34", q.bt_labels["Translation"].get())
-        self.assertIn('平均：180.00 秒／頁', q.bt_labels['Translation'].get())
+        self.assertIn('｜180.00 秒／頁', q.bt_labels['Translation'].get())
         q.events.put(("status", 1, "running", ""))
         q.events.put(("bt_reset", 20, {name: name != "OCR" for name in BT_STAGES}))
         q.poll()
         self.assertEqual(q.bt_labels["OCR"].get(), "未啟用")
         self.assertIn("0/20", q.bt_labels["Translation"].get())
         self.assertEqual(q.bt_bars["Text Detection"]["value"], 0)
-        self.assertIn('平均：— 秒／頁', q.bt_labels['Translation'].get())
+        self.assertNotIn('秒／頁', q.bt_labels['Translation'].get())
         for event in [('bt_progress', 'Translation', 50, 10, 20, '00:30'),
                       ('stage_time', 1, 'Translation', 30)]:
             q.events.put(event)
         q.poll()
-        self.assertIn('平均：3.00 秒／頁', q.bt_labels['Translation'].get())
+        self.assertIn('｜3.00 秒／頁', q.bt_labels['Translation'].get())
         self.assertIn('02:00:30', q.time_labels['Translation'].get())  # Batch elapsed must not be the numerator.
         # A new report without valid timing must not reuse the previous report's seconds.
         q.events.put(('bt_progress', 'Translation', 75, 15, 20, None))
         q.poll()
-        self.assertIn('平均：— 秒／頁', q.bt_labels['Translation'].get())
+        self.assertNotIn('秒／頁', q.bt_labels['Translation'].get())
         for current, seconds, average in ((None, 30, '—'), (0, 30, '—'), (1000, 1, '<0.01')):
             q.events.put(('bt_progress', 'Translation', 0, current, 1000, None))
             q.events.put(('stage_time', 1, 'Translation', seconds))
             q.poll()
-            self.assertIn(f'平均：{average} 秒／頁', q.bt_labels['Translation'].get())
+            if average == '—':
+                self.assertNotIn('秒／頁', q.bt_labels['Translation'].get())
+            else:
+                self.assertIn(f'｜{average} 秒／頁', q.bt_labels['Translation'].get())
 
     def test_export_progress_does_not_overwrite_translation_bars(self):
         q = self.app.translation_queue

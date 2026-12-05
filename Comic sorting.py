@@ -212,18 +212,13 @@ class FileAggregatorApp:
 
 
     def build_enqueue_panel(self, parent):
-        panel = ttk.Frame(parent)
-        panel.pack(fill="x", pady=px(0, 8))
-        self.enqueue_header = ttk.Frame(panel)
-        self.enqueue_header.pack(fill="x", pady=px(0, 4))
-        ttk.Label(self.enqueue_header, text="處理步驟", style="TLabelframe.Label").pack(side="left")
-        self.enqueue_steps = ttk.Frame(panel)  # TranslationQueue adds the step switches.
-        self.enqueue_steps.pack(fill="x")
-        actions = ttk.Frame(panel)
-        actions.pack(fill="x", pady=px(4, 0))
+        actions = ttk.Frame(parent)
+        actions.pack(fill="x", pady=px(0, 8))
         self.enqueue_button = ttk.Button(actions, text="加入佇列", style="Accent.TButton",
                                          command=lambda: self.translation_queue.add_selected())
         self.enqueue_button.pack(side="right", padx=px(8, 0))
+        self.enqueue_header = ttk.Frame(actions)  # TranslationQueue adds the Options menu.
+        self.enqueue_header.pack(side="right")
         hint = ttk.Label(actions, text="在左側漫畫庫選取章節，或直接拖曳到這裡；綠色為已翻譯，只會匯出、不會重翻",
                          style="Muted.TLabel", width=1, wraplength=px(300))
         hint.pack(side="left", fill="x", expand=True)
@@ -421,6 +416,7 @@ class FileAggregatorApp:
     def finish_pane_layout(self):
         for widget in (self.folder_tree, self.scan_status_label, *self.translation_queue.resize_widgets):
             widget.event_generate("<Configure>", width=widget.winfo_width())
+        self.translation_queue.sync_zoom_button()  # Dragging the sash cancels a zoom.
 
     def show_tab(self, tab):
         self.work_tabs.select(tab)

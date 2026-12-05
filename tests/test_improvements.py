@@ -338,10 +338,9 @@ class UIImprovementsTests(SharedTkTestCase):
             window = tk.Toplevel(self.root)
             window.geometry("820x640")
             app = comic.FileAggregatorApp(window)
-            app.translation_queue.toggle_progress()
             self.root.update()
             for name in app.translation_queue.bt_bars:
-                app.translation_queue.time_labels[name].set('累計耗時：{0}'.format('25:01:01'))
+                app.translation_queue.time_labels[name].set('累計 25:01:01')
                 app.translation_queue.bt_progress[name] = (60, 582, 960, "4:00:04", True)
                 app.translation_queue.bt_elapsed[name] = 90061
                 app.translation_queue.show_bt_progress(name)
@@ -351,9 +350,10 @@ class UIImprovementsTests(SharedTkTestCase):
                     (app.queue_tab, (app.translation_queue.start_button, app.translation_queue.pause_button,
                                      app.translation_queue.stop_button,
                                      app.translation_queue.total,
-                                     app.translation_queue.view_button,
-                                     app.enqueue_button, *app.translation_queue.step_buttons.values())),
-                    (app.settings_tab, (app.translation_queue.controls[0], app.komga_entry))):
+                                     app.translation_queue.history_button,
+                                     app.translation_queue.zoom_button, app.enqueue_button)),
+                    (app.settings_tab, (app.translation_queue.controls[0], app.komga_entry,
+                                        *app.translation_queue.step_buttons.values()))):
                 app.work_tabs.select(tab)
                 wait_until(self.root, lambda: all(widget.winfo_ismapped() for widget in controls), 2, 'tab controls')
                 for widget in controls:
