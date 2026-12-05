@@ -1,9 +1,20 @@
-"""Two persistent phase workers, joined through durable chapter checkpoints."""
+"""Queue entry point and the parallel workflow: two phase workers joined through chapter checkpoints."""
 from datetime import datetime
 import threading
 import time
 
 from queue_phases import run_phased_jobs
+from queue_worker import run_jobs
+
+
+def run_queue(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint=None, blocked_jobs=()):
+    """Queue entry point: pick the workflow; the layers below never call back up."""
+    workflow = settings.get("bt_workflow", "normal")
+    if workflow == "parallel":
+        return run_parallel_jobs(jobs, settings, output, skip, stop, emit,
+                                 pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
+    runner = run_jobs if workflow == "normal" else run_phased_jobs  # Unknown names fail there.
+    return runner(jobs, settings, output, skip, stop, emit, pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
 
 
 def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,

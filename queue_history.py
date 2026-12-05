@@ -1,6 +1,6 @@
 """Local queue history and its read-only viewer."""
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 import json
 from pathlib import Path
 import sqlite3
@@ -9,7 +9,7 @@ from tkinter import font as tkfont, messagebox, ttk
 
 from queue_worker import BT_STAGES
 from queue_errors import error_details, error_info
-from ui_theme import px
+from ui_theme import autohide, px
 
 def elapsed_text(seconds):
     if seconds is None:
@@ -101,6 +101,12 @@ class HistoryWindow(tk.Toplevel):
             entry = ttk.Entry(filters, textvariable=variable, width=width)
             entry.pack(side='left', padx=px(4, 8))
             entry.bind('<Return>', lambda _event: self.refresh())
+        period = ttk.Menubutton(filters, text="期間")
+        period_menu = tk.Menu(period, tearoff=False)
+        for label, days in (("今天", 0), ("近 7 天", 6), ("近 30 天", 29), ("不限", None)):
+            period_menu.add_command(label=label, command=lambda days=days: self.set_period(days))
+        period.configure(menu=period_menu)
+        period.pack(side='left', padx=px(0, 8))
         ttk.Button(filters, text="查詢／重新整理", command=self.refresh).pack(side='left')
         self.previous = ttk.Button(filters, text='上一頁', command=lambda: self.change_page(-1))
         self.previous.pack(side='left', padx=px(8, 2))
@@ -142,6 +148,7 @@ class HistoryWindow(tk.Toplevel):
         self.tree.bind('<Configure>', self.fit_columns)
         self.tree.grid(row=0, column=0, sticky='nsew')
         scroll.grid(row=0, column=1, sticky='ns')
+        autohide(scroll)
         listing.rowconfigure(0, weight=1)
         listing.columnconfigure(0, weight=1)
         self.details = ttk.Notebook(detail)
@@ -154,7 +161,8 @@ class HistoryWindow(tk.Toplevel):
             table = ttk.Treeview(frame, columns=columns, show='headings', height=5)
             for column in columns:
                 table.heading(column, text='欄位' if column == 'field' else '資料')
-                table.column(column, width=px(130) if column == 'field' else 550, minwidth=px(40), stretch=True)
+                table.column(column, width=px(130) if column == 'field' else px(550), minwidth=px(40),
+                             stretch=column == 'value')
             vertical = ttk.Scrollbar(frame, command=table.yview)
             horizontal = ttk.Scrollbar(frame, orient='horizontal', command=table.xview)
             table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
@@ -163,9 +171,18 @@ class HistoryWindow(tk.Toplevel):
             horizontal.grid(row=1, column=0, sticky='ew')
             frame.rowconfigure(0, weight=1)
             frame.columnconfigure(0, weight=1)
+            autohide(vertical)
+            autohide(horizontal)
             self.detail_tables[key] = table
         self.tree.bind('<<TreeviewSelect>>', lambda _event: self.show_details())
         self.tree.bind('<<TreeviewOpen>>', lambda _event: self.load_children(self.tree.focus()))
+        self.refresh()
+
+    def set_period(self, days):
+        """Fill the date filters with the last days + 1 days (None clears them) and search."""
+        today = date.today()
+        self.start.set('' if days is None else (today - timedelta(days=days)).isoformat())
+        self.end.set('' if days is None else today.isoformat())
         self.refresh()
 
     def fit_columns(self, event=None):
@@ -179,6 +196,10 @@ class HistoryWindow(tk.Toplevel):
         columns = ['end', 'status', 'jobs', 'elapsed']
         if sum(sizes.values()) > width:
             columns.remove('end')  # Full timestamps remain in the selected record's details.
+        elif width - sum(sizes.values()) >= px(240):
+            # Spare width shows error reasons instead of an empty, over-wide first column.
+            sizes['error_reason'] = (width - sum(sizes.values())) // 2
+            columns.append('error_reason')
         visible = ['#0', *columns]
         self.tree.configure(displaycolumns=columns)
         total = sum(sizes[key] for key in visible)

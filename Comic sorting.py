@@ -92,7 +92,8 @@ class FileAggregatorApp:
         self.gcs_window.geometry(f"{px(760)}x{px(600)}")
         self.gcs_window.protocol("WM_DELETE_WINDOW", self.gcs_window.withdraw)
         self.gcs_window.withdraw()
-        self.gcs_upload = GcsUploadPanel(self, self.gcs_window, settings, self.settings_tab)
+        self.gcs_upload = GcsUploadPanel(self.root, self.gcs_window, settings, self.settings_tab,
+                                         self.komga_path.get, self.save_settings)
 
         self.translation_queue = TranslationQueue(self, settings)
         self.window_grip = ttk.Sizegrip(root)
@@ -257,9 +258,6 @@ class FileAggregatorApp:
         self.browse_komga_button = ttk.Button(
             komga_row, text="瀏覽", command=self.browse_komga)
         self.browse_komga_button.pack(side="left", padx=px(6, 0))
-        self.webp_checkbox = ttk.Checkbutton(
-            export, text="PNG/JPG 轉成 WebP", variable=self.export_webp, command=self.save_settings)
-        self.webp_checkbox.pack(anchor="w", pady=px(6, 0))
 
     def remember_window_size(self, event):
         if event.widget != self.root:
@@ -397,6 +395,15 @@ class FileAggregatorApp:
             widget.configure(state=state)
         if hasattr(self, "translation_queue"):
             self.translation_queue.update_controls()
+
+    def sync_library_controls(self, busy):
+        """The queue reports busy state; the main window owns its own library controls."""
+        self.enqueue_button.configure(state="normal" if not busy and self.folder_tree.selection() else "disabled")
+        # Library cleanup also reads the Komga state file the queue is updating.
+        self.tools_menu.entryconfigure(self.tools_menu.index("清理已匯出快取"), state="disabled" if busy else "normal")
+
+    def show_tab(self, tab):
+        self.work_tabs.select(tab)
 
     def show_scan_progress(self, mode):
         self.scan_progress.configure(mode=mode, value=0)

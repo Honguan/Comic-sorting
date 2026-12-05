@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from gcs_upload import GcsClient, run, validate_settings
+from gcs_client import GcsClient, run, validate_settings
 
 
 def md5(data):

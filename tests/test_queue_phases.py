@@ -9,8 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from comic_core import load_json, save_json
-from queue_phases import MARKER, TRANSLATED, mark_prepared, prepared
-from queue_worker import Job, run_jobs
+from queue_markers import MARKER, TRANSLATED, mark_prepared, prepared
+from queue_parallel import run_queue
+from queue_worker import Job
 
 
 def phase_of(command):
@@ -43,7 +44,7 @@ class PhaseTests(unittest.TestCase):
         settings = dict(bt_path='installed', bt_config=str(self.config), bt_workflow=mode, **options)
         with patch('queue_worker.translator_command', side_effect=lambda root, config, python, chapter, **kw:
                    ([str(chapter), config], self.root, None)), patch('queue_worker.run_translation', side_effect=execute):
-            run_jobs(self.jobs, settings, output, True, threading.Event(), events.append)
+            run_queue(self.jobs, settings, output, True, threading.Event(), events.append)
         return events
 
     def test_phase_configs_preserve_native_account_path_and_clean_up(self):
@@ -405,7 +406,7 @@ while True:
             return [sys.executable, '-u', '-c', script, config, '--exec_dirs', str(chapter)], self.root, None
         events = []
         with patch('queue_worker.translator_command', side_effect=command):
-            run_jobs(self.jobs, dict(bt_path='installed', bt_config=str(self.config), bt_workflow='parallel'),
+            run_queue(self.jobs, dict(bt_path='installed', bt_config=str(self.config), bt_workflow='parallel'),
                      '', True, threading.Event(), events.append)
         final = [(e[1], e[2][2]) for e in events if e[0] == 'phase_event' and e[2][0] == 'status' and e[2][2] != 'running']
         self.assertEqual(sorted(final), [('prepare', 'prepared')] * 2 + [('translate', 'done')] * 2)
@@ -415,6 +416,20 @@ while True:
         self.assertEqual(sorted(name for name, _ in records), ['prepare', 'prepare', 'translate', 'translate'])
         self.assertEqual([len(values) for values in pids.values()], [1, 1])
         self.assertNotEqual(pids['prepare'], pids['translate'])
+
+    def test_worker_modules_load_without_ui_or_import_cycles(self):
+        import ast
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        code = ("import sys; import queue_parallel, gcs_client; "
+                "sys.exit('tkinter' in sys.modules)")
+        self.assertEqual(subprocess.run([sys.executable, '-c', code], cwd=root).returncode, 0)
+        layers = ['queue_markers', 'queue_worker', 'queue_phases', 'queue_parallel']
+        for index, name in enumerate(layers):
+            tree = ast.parse((root / f'{name}.py').read_text(encoding='utf-8'))
+            imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+            imported |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+            self.assertFalse(imported & set(layers[index + 1:]), name)  # Lower layers never import upper ones.
 
     def test_parallel_phase_crash_fails_running_job_with_raw_unknown_error(self):
         from queue_errors import error_info

@@ -5,7 +5,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 from ui_theme import px
-from queue_phases import READY
+from queue_markers import READY
 
 
 class QueueSchedule:

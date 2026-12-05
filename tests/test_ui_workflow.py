@@ -53,6 +53,12 @@ class ThemeTests(unittest.TestCase):
             self.assertEqual(named.cget('family'), 'Microsoft JhengHei UI')
             self.assertEqual(named.cget('size'), 10)
 
+    def test_menus_draw_thin_separators(self):
+        # borderWidth 1 makes Tk draw Windows menu separators as a thick sunken bar.
+        menu = tk.Menu(self.root)
+        self.addCleanup(menu.destroy)
+        self.assertEqual(int(menu.cget('borderwidth')), 0)
+
     def test_checkbuttons_use_check_mark_images_not_clam_cross(self):
         style = tk.ttk.Style(self.root)
         self.assertIn('Check.indicator', str(style.layout('TCheckbutton')))
@@ -134,7 +140,7 @@ class WorkflowTests(SharedTkTestCase):
 
     def test_retry_restores_valid_preprocessing(self):
         from comic_core import load_json
-        from queue_phases import mark_prepared
+        from queue_markers import mark_prepared
         q = self.app.translation_queue
         path = self.folder / 'Prepared/Chapter 1'
         path.mkdir(parents=True)
@@ -532,7 +538,7 @@ class WorkflowTests(SharedTkTestCase):
         panel = self.app.gcs_upload
         self.assertIs(panel.settings_box.master, self.app.settings_tab)
         self.assertIs(panel.files.winfo_toplevel(), self.app.gcs_window)
-        panel.source.set(str(source))
+        self.app.komga_path.set(str(source))
         self.app.open_gcs()
         self.assertEqual(panel.files.get_children(), ("A/1.cbz", "A/2.cbz", "B/1.cbz"))
         self.assertEqual(panel.files.set("B/1.cbz", "status"), "30 分鐘內修改，暫不上傳")
@@ -548,6 +554,27 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(start.call_args_list, [mock.call(False, {"A/2.cbz"}),
                                                 mock.call(False, {"A/1.cbz", "A/2.cbz"}), mock.call(False)])
         self.app.gcs_window.withdraw()
+
+    def test_settings_tab_has_no_duplicate_toggles_and_gcs_saves_on_focus_out(self):
+        texts = []
+        def walk(widget):
+            for child in widget.winfo_children():
+                try:
+                    texts.append(str(child.cget("text")))
+                except tk.TclError:
+                    pass
+                walk(child)
+        walk(self.app.settings_tab)
+        self.assertNotIn("PNG/JPG 轉成 WebP", texts)
+        self.assertNotIn("儲存設定", texts)
+        self.assertFalse(any("立即上傳" in text or "本機來源" in text for text in texts))
+        panel = self.app.gcs_upload
+        entry = next(child for row in panel.settings_box.winfo_children() for child in row.winfo_children()
+                     if child.winfo_class() == "TEntry")
+        panel.bucket.set("another-bucket")
+        entry.event_generate("<FocusOut>")
+        self.assertEqual(comic.load_json(self.settings, {})["gcs_bucket"], "another-bucket")
+        self.assertNotIn("gcs_source", comic.load_json(self.settings, {}))
 
     def test_queue_move_to_edges_preserves_order_selection_and_settings(self):
         import json
@@ -1091,8 +1118,9 @@ class WorkflowTests(SharedTkTestCase):
         q.sync_menu(q.operations_menu)
         self.assertEqual(q.context_menu.entrycget(2, 'state'), 'disabled')
         self.assertEqual(q.context_menu.entrycget(3, 'state'), 'normal')
-        self.assertEqual(q.operations_menu.entrycget(7, 'label'), '取消選取')
-        self.assertEqual(q.operations_menu.entrycget(7, 'state'), 'normal')
+        self.assertEqual(q.operations_menu.entrycget(11, 'label'), '取消選取')
+        self.assertEqual(q.operations_menu.entrycget(11, 'state'), 'normal')
+        self.assertEqual([q.operations_menu.type(i) for i in (4, 8, 12)], ['separator'] * 3)
         self.assertEqual(q.action_states['重試'], 'normal')
         before = [(id(job), job.status, job.error) for job in q.jobs]
         q.running = True
@@ -2497,6 +2525,26 @@ class WorkflowTests(SharedTkTestCase):
             self.assertEqual(window.tree.xview(), (0.0, 1.0))
             if width == 1500:
                 self.assertIn('end', columns)
+                self.assertIn('error_reason', columns)
+                self.assertLess(window.tree.column('#0', 'width'), window.tree.winfo_width() // 2)
+            if width == 820:
+                self.assertNotIn('error_reason', columns)
+
+    def test_history_period_shortcuts_fill_dates_and_detail_tables_fit(self):
+        from datetime import date, timedelta
+        self.app.translation_queue.open_history()
+        window = self.app.translation_queue.history_window
+        today = date.today()
+        with mock.patch.object(window, 'refresh') as refresh:
+            window.set_period(6)
+            self.assertEqual((window.start.get(), window.end.get()),
+                             ((today - timedelta(days=6)).isoformat(), today.isoformat()))
+            window.set_period(None)
+            self.assertEqual((window.start.get(), window.end.get()), ('', ''))
+        self.assertEqual(refresh.call_count, 2)
+        table = window.detail_tables['basic']
+        self.assertFalse(table.column('field', 'stretch'))
+        self.assertTrue(table.column('value', 'stretch'))
 
     def test_history_grand_totals_stay_at_bottom_and_ignore_filters_and_selection(self):
         from queue_history import save_run

@@ -99,7 +99,7 @@ class SeriesCleanupTests(unittest.TestCase):
                 raise OSError('network down')
 
         events = []
-        with mock.patch('gcs_upload.upload_verified', side_effect=upload):
+        with mock.patch('gcs_client.upload_verified', side_effect=upload):
             run_jobs([Job(chapter, 'export')], settings, str(self.output), True, threading.Event(), events.append)
             status = [e for e in events if e[0] == 'status'][-1]
             self.assertEqual(status[2], 'done_warning')

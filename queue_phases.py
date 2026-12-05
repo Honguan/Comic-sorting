@@ -1,64 +1,16 @@
-"""Disk-backed, chapter-level preprocessing checkpoints and two-pass execution."""
+"""Single-phase (prepare-only or translate-only) queue execution."""
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
 import bt_adapter
-from comic_core import load_json, save_json
+from comic_core import load_json
+from queue_worker import run_jobs
 
 MODES = ("prepare", "translate")  # Phases of the parallel queue; "normal" runs one phase's jobs.
-READY = ("pending", "prepared", "skipped")
-MARKER = ".comic-sorting-prepared.json"
-TRANSLATED = ".comic-sorting-translated.json"
-
-
-def signature(path):
-    stat = path.stat()
-    if not stat.st_size:
-        raise ValueError("Empty preprocessing artifact")
-    return [stat.st_size, stat.st_mtime_ns]
-
-
-def _sources_match(marker_file, sources):
-    try:
-        marker = load_json(marker_file, {}, strict=True)
-        return marker.get("version") == 2 and marker.get("sources") == {p.name: signature(p) for p in sources}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return False
-
-
-def prepared(path, sources):
-    """Preprocessing finished for these exact source images and every page has its inpainted image."""
-    return _sources_match(path / MARKER, sources) and bt_adapter.preprocessed(path, sources)
-
-
-def mark_prepared(path, sources):
-    save_json(path / MARKER, dict(version=2, sources={p.name: signature(p) for p in sources}))
-
-
-def invalidate_prepared(path):
-    (path / MARKER).unlink(missing_ok=True)
-
-
-def translated(path, sources):
-    """True when the last whole-chapter translation finished cleanly for these exact source images."""
-    return _sources_match(path / TRANSLATED, sources)
-
-
-def mark_translated(path, sources):
-    save_json(path / TRANSLATED, dict(version=2, sources={p.name: signature(p) for p in sources}))
-
-
-def invalidate_translated(path):
-    (path / TRANSLATED).unlink(missing_ok=True)
 
 
 def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint=None, blocked_jobs=(), before_job=None):
-    if settings["bt_workflow"] == "parallel":
-        from queue_parallel import run_parallel_jobs
-        return run_parallel_jobs(jobs, settings, output, skip, stop, emit,
-                                 pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
-    from queue_worker import run_jobs
     mode = settings["bt_workflow"]
     failed = set()
     finished = set()

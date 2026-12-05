@@ -8,11 +8,12 @@ import uuid
 from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 import tkinter as tk
 from tkinter import ttk
 
 from app_logging import logger, redact
+from http_safety import NoRedirect
 from ui_theme import px
 
 
@@ -51,11 +52,6 @@ def unprotect_token(value):
         return ''
     import win32crypt
     return win32crypt.CryptUnprotectData(base64.b64decode(value, validate=True), None, None, None, 1)[1].decode('utf-8')
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None  # Do not forward a private topic or bearer token to a redirected host.
 
 
 def publish(settings, title, message, priority, stop):

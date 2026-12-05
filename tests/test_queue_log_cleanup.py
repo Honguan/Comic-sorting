@@ -79,7 +79,7 @@ class QueueLogCleanupTests(unittest.TestCase):
                         mock.patch('queue_worker.TranslationSession', return_value=self.session([line])), \
                         mock.patch('queue_worker.translator_command', return_value=([], chapter.parent, None)), \
 \
-                        mock.patch('queue_phases.mark_prepared') as mark:
+                        mock.patch('queue_worker.mark_prepared') as mark:
                     run_jobs([Job(chapter, 'translate')], settings, '', True,
                              threading.Event(), events.append)
                     self.assertEqual([event[2] for event in events if event[0] == 'status'],

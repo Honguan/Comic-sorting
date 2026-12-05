@@ -9,7 +9,7 @@ from unittest import mock
 
 from comic_core import export_chapter, output_path_for, save_json
 from queue_worker import BT_STAGES, Job, parse_bt_progress, run_jobs, run_translation
-from queue_phases import TRANSLATED
+from queue_markers import TRANSLATED
 
 
 class QueueWorkerTests(unittest.TestCase):

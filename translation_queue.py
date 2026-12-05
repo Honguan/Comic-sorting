@@ -13,7 +13,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
 from ui_interactions import bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text
 
-from queue_worker import BT_STAGES, Job, run_jobs, translator_command
+from queue_worker import BT_STAGES, Job, translator_command
+from queue_parallel import run_queue
 from app_logging import logger, log_path
 from ui_theme import SEARCH_DELAY, TreeTooltip, autohide, px, restart_after
 from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count, load_json, save_json
@@ -22,7 +23,7 @@ from queue_errors import error_info, error_summary
 from ntfy_notifications import NtfyNotifications
 from queue_start_dialog import QueueStartDialog
 from queue_schedule import QueueSchedule
-from queue_phases import READY, MARKER, prepared, invalidate_translated
+from queue_markers import READY, MARKER, prepared, invalidate_translated
 from queue_worker import action_for
 
 
@@ -235,9 +236,11 @@ class TranslationQueue:
         self.operations_button = ttk.Menubutton(details_row, text="操作")
         self.operations_button.pack(side="left")
         self.operations_menu = tk.Menu(self.operations_button, tearoff=False)
-        for label in ("移除選取", "上移", "下移", "移到最上", "移到最下", "重試", "清除已完成", "取消選取", "重新翻譯",
-                      "強制重新匯出"):
-            self.action_entry(self.operations_menu, label)
+        for group in (("上移", "下移", "移到最上", "移到最下"), ("重試", "重新翻譯", "強制重新匯出"),
+                      ("移除選取", "清除已完成", "取消選取")):
+            for label in group:
+                self.action_entry(self.operations_menu, label)
+            self.operations_menu.add_separator()
         self.menu_entry(self.operations_menu, "排程啟動", self.scheduler.show, lambda: "normal")
         self.menu_entry(self.operations_menu, "調整範圍與順序…", lambda: self.start(configure=True), idle)
         self.operations_menu.configure(postcommand=lambda: self.sync_menu(self.operations_menu))
@@ -667,11 +670,7 @@ class TranslationQueue:
         for control in self.controls:
             control.configure(state="disabled" if busy else "normal")
         self.sync_steps(busy)
-        selection = self.app.folder_tree.selection()
-        self.app.enqueue_button.configure(state="normal" if not busy and selection else "disabled")
-        # Library cleanup also reads the Komga state file the queue is updating.
-        self.app.tools_menu.entryconfigure(self.app.tools_menu.index("清理已匯出快取"),
-                                           state="disabled" if busy else "normal")
+        self.app.sync_library_controls(busy)
         resumable = self.running and self.pause_requested.is_set() and not self.stop.is_set()
         self.workflow_choice.configure(state="disabled" if busy else "normal")
         self.start_button.configure(text="繼續佇列" if resumable else START_TEXT[self.workflow_mode()],
@@ -917,7 +916,7 @@ class TranslationQueue:
                 self.jobs.append(existing)
             affected.append(str(id(existing)))
         self.render()
-        self.app.work_tabs.select(self.app.queue_tab)
+        self.app.show_tab(self.app.queue_tab)
         visible = next((item for item in affected if self.tree.exists(item)), None)
         if visible:
             self.tree.see(visible)
@@ -1139,13 +1138,13 @@ class TranslationQueue:
                 raise ValueError("請設定 Komga 輸出路徑")
             if exporting:
                 error_tab = self.app.settings_tab
-                self.app.gcs_upload.queue_config(self.app.komga_path.get())  # Reject a bad bucket before translating.
+                self.app.gcs_upload.queue_config()  # Reject a bad bucket before translating.
                 error_tab = self.app.queue_tab
             return True
         except (OSError, ValueError) as error:
             logger.exception("queue_validation_failed")
             messagebox.showerror("佇列設定", str(error))
-            self.app.work_tabs.select(error_tab)
+            self.app.show_tab(error_tab)
             return False
 
     def request_pause(self):
@@ -1237,7 +1236,7 @@ class TranslationQueue:
         self.pause_requested.clear()
         self.paused_at = None
         self.app.set_manga_busy(True)
-        self.app.work_tabs.select(self.app.queue_tab)
+        self.app.show_tab(self.app.queue_tab)
         self.total.configure(maximum=len(self.active_jobs), value=0)
         self.stage.configure(value=0)
         self.stage.pack_forget()
@@ -1250,9 +1249,9 @@ class TranslationQueue:
             elif id(job) in indices and job.path in previous_failures:
                 blocked_jobs.add(indices[id(job)])
         options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get(),
-                        gcs_upload=self.app.gcs_upload.queue_config(self.app.komga_path.get())),
+                        gcs_upload=self.app.gcs_upload.queue_config()),
                    self.app.komga_path.get(), True)
-        threading.Thread(target=run_jobs, args=(self.active_jobs, *options, self.stop, self.events.put),
+        threading.Thread(target=run_queue, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()
         self.app.root.after(50, self.poll)
 

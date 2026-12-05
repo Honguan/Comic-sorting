@@ -15,6 +15,8 @@ from app_logging import logger, log_path, redact
 from comic_core import (chapter_export_verified, clear_work_folders, remove_completed_series, duplicate_stems,
                         export_chapter, image_files, load_json, save_json, translation_status, translations_complete)
 from queue_errors import error_info
+from queue_markers import (invalidate_prepared, invalidate_translated, mark_prepared, mark_translated,
+                           prepared, translated)
 import bt_adapter
 
 
@@ -252,7 +254,6 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     Returns None after emitting a terminal prepared/skipped status, otherwise
     (whole_chapter, completion_note, diagnostic, result_path) for the follow-up steps.
     """
-    from queue_phases import prepared, mark_prepared, invalidate_prepared, translated, mark_translated, invalidate_translated
     sources = image_files(path)
     if not sources:
         raise ValueError("指定路徑沒有圖片，請選擇章節或整合輸出")
@@ -345,7 +346,7 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
     gcs = settings.get("gcs_upload") if result_path is not None and str(result_path).endswith(".cbz") else None
     upload_failed = False
     if gcs:
-        from gcs_upload import object_name, upload_verified
+        from gcs_client import object_name, upload_verified
         name = object_name(gcs["prefix"], Path(result_path).relative_to(Path(output).resolve()))
         try:
             emit(("stage", "上傳", 0))
@@ -394,11 +395,9 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
 
 
 def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint=None, blocked_jobs=(), before_job=None):
-    """Run a pending-job snapshot; only the event consumer mutates Job state."""
-    from queue_phases import run_phased_jobs
-    if settings.get("bt_workflow", "normal") != "normal":
-        return run_phased_jobs(jobs, settings, output, skip, stop, emit,
-                               pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
+    """Run a pending-job snapshot in one process; only the event consumer mutates Job state.
+
+    Workflow selection (parallel, prepare-only, translate-only) lives in queue_parallel.run_queue."""
     phase = settings.get("bt_phase")
     run_started = time.monotonic()
     paused_seconds = 0

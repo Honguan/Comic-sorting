@@ -117,7 +117,7 @@ def apply_theme(root):
                           ("highlightBackground", border), ("highlightColor", accent)):
         root.option_add("*Text." + option, value)
     for option, value in (("background", surface), ("foreground", ink), ("activeBackground", selected),
-                          ("activeForeground", ink), ("relief", "flat"), ("borderWidth", 1)):
+                          ("activeForeground", ink), ("relief", "flat"), ("borderWidth", 0)):
         root.option_add("*Menu." + option, value)
     style = ttk.Style(root)
     # clam draws every border and color itself, so it is fast and looks the same on all Windows themes.
