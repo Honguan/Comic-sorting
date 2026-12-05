@@ -1,4 +1,5 @@
 """Queue controls; background work lives in queue_worker and filesystem work in comic_core."""
+from collections import Counter
 from pathlib import Path
 from datetime import datetime
 import sqlite3
@@ -573,32 +574,34 @@ class TranslationQueue:
 
 
     def update_selection_details(self):
+        """Selected rows in plain words: what they are, how far along, and how many pages."""
         selection = self.tree.selection()
         if not selection:
             self.selection_details.set("")
             return
         selected = self.selected_job_ids()
         jobs = [job for job in self.jobs if str(id(job)) in selected]
-        paths = {job.path for job in jobs}
-        merged = sum(folder_kind(path.name) == "merged" for path in paths)
-        summary = " | ".join((
-            "已選取 {0} 部漫畫".format(len({path.parent for path in paths})),
-            "已選取 {0} 個佇列項目".format(len(jobs)),
-            "{0} 單一｜{1} 整合".format(len(paths) - merged, merged),
-            "翻譯頁數：{0}".format(self.selection_page_count(jobs)),
-            "等待執行頁數：{0}".format(self.selection_page_count([j for j in jobs if j.status in READY]))))
         item = selection[0]
         job = next((job for job in jobs if len(selection) == 1 and str(id(job)) == item), None)
         if job:
-            reason = error_summary(job.status, job.error)
-            heading = f"{job.path.name} · {STATUSES[job.status]}"
-            metadata = ACTIONS[job.action]
-            self.selection_details.set("\n".join(filter(None, (heading, reason, metadata, str(job.path), summary))))
+            pages = " · {0}".format(self.selection_page_count([job])) if job.action == "translate" else ""
+            lines = (f"{job.path.name} · {STATUSES[job.status]}", f"動作：{ACTIONS[job.action]}{pages}",
+                     error_summary(job.status, job.error), str(job.path))
         else:
-            heading = Path(item.split(":", 1)[1]).name if len(selection) == 1 else "已選取 {0} 個佇列項目".format(len(jobs))
-            preview = "翻譯頁數：{0}".format(self.selection_page_count(jobs)) if any(j.action == "translate" for j in jobs) else " · ".join(sorted({ACTIONS[j.action] for j in jobs}))
-            path = item.split(":", 1)[1] if len(selection) == 1 else ""
-            self.selection_details.set("\n".join(filter(None, (heading, preview, path, summary))))
+            paths = {job.path for job in jobs}
+            series = len({path.parent for path in paths})
+            merged = sum(folder_kind(path.name) == "merged" for path in paths)
+            heading = Path(item.split(":", 1)[1]).name if len(selection) == 1 else f"已選取 {len(jobs)} 項"
+            scope = "".join((f"共 {len(jobs)} 項", f"，{series} 部漫畫" if series > 1 else "",
+                             f"，含 {merged} 個整合章節" if merged else ""))
+            states = Counter(STATUSES[job.status] for job in jobs)
+            progress = scope + "：" + " · ".join(f"{name} {count}" for name, count in states.most_common())
+            translations = [job for job in jobs if job.action == "translate"]
+            pages = "頁數：{0}（待執行 {1}）".format(
+                self.selection_page_count(translations),
+                self.selection_page_count([job for job in translations if job.status in READY])) if translations else ""
+            lines = (heading, progress, pages, item.split(":", 1)[1] if len(selection) == 1 else "")
+        self.selection_details.set("\n".join(filter(None, lines)))
 
     def selection_page_count(self, jobs):
         keys = [j.path for j in jobs if j.action == "translate"]

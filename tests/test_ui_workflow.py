@@ -1345,7 +1345,7 @@ class WorkflowTests(SharedTkTestCase):
             self.assertTrue(all(q.tree.column(c, "width") >= 40 for c in q.tree["displaycolumns"]))
         self.assertIn("error_reason", q.tree["displaycolumns"])
         self.assertTrue(q.selection_details.get().splitlines()[0].startswith(path.name))
-        self.assertIn("滿載", q.selection_details.get().splitlines()[1])
+        self.assertIn("滿載", q.selection_details.get().splitlines()[2])
         self.assertIn(str(path), q.selection_details.get())
         self.assertIn('滿載', q.selection_details.get())
         self.assertNotIn('LLM_CAPACITY', q.selection_details.get())
@@ -1353,8 +1353,8 @@ class WorkflowTests(SharedTkTestCase):
         q.update_controls()
         self.assertEqual(q.selection_details.get().splitlines()[0], path.parent.name)
         self.assertIn(str(path.parent), q.selection_details.get())
-        self.assertIn('翻譯頁數：', q.selection_details.get())
-        self.assertIn('0 單一｜1 整合', q.selection_details.get())
+        self.assertIn('共 1 項，含 1 個整合章節：失敗 1', q.selection_details.get())
+        self.assertIn('頁數：', q.selection_details.get())
 
     def test_queue_groups_paths_series_and_chapters_without_reordering_jobs(self):
         q = self.app.translation_queue
