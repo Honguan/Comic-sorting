@@ -57,7 +57,7 @@ class ThemeTests(unittest.TestCase):
         # borderWidth 1 makes Tk draw Windows menu separators as a thick sunken bar.
         menu = tk.Menu(self.root)
         self.addCleanup(menu.destroy)
-        self.assertEqual(int(menu.cget('borderwidth')), 0)
+        self.assertEqual(menu.winfo_pixels(menu.cget('borderwidth')), 0)
 
     def test_checkbuttons_use_check_mark_images_not_clam_cross(self):
         style = tk.ttk.Style(self.root)
