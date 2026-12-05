@@ -102,5 +102,3 @@ py -3.10 -m PyInstaller --clean --noconfirm "Comic sorting.spec"
 ## 授權
 
 [MIT License](LICENSE) · Copyright (c) 2026 CHEN HONG GUAN。第三方依賴與外部工具適用各自授權。
-
-介面內附 [芫荽 Iansui](https://github.com/ButTaiwan/iansui) 字型（`assets/fonts/Iansui-Regular.ttf`），依 [SIL Open Font License 1.1](assets/fonts/OFL.txt) 授權。

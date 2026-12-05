@@ -47,11 +47,11 @@ class ThemeTests(unittest.TestCase):
             called.assert_not_called()
             button.destroy()
 
-    def test_bundled_iansui_font_registers_and_is_used(self):
-        self.assertTrue(ui_theme.FONT_PATH.is_file())
-        self.assertGreater(ui_theme.load_bundled_font(), 0)
-        family = tk.font.nametofont('TkDefaultFont', root=self.root).cget('family')
-        self.assertIn(family, ('芫荽', 'Iansui'))
+    def test_interface_uses_10pt_jhenghei_ui(self):
+        for name in ('TkDefaultFont', 'TkTextFont', 'TkHeadingFont'):
+            named = tk.font.nametofont(name, root=self.root)
+            self.assertEqual(named.cget('family'), 'Microsoft JhengHei UI')
+            self.assertEqual(named.cget('size'), 10)
 
     def test_checkbuttons_use_check_mark_images_not_clam_cross(self):
         style = tk.ttk.Style(self.root)

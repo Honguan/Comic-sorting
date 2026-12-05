@@ -5,7 +5,7 @@ a = Analysis(
     ['Comic sorting.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets/comic-sorting.ico', 'assets'), ('assets/fonts', 'assets/fonts')],
+    datas=[('assets/comic-sorting.ico', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

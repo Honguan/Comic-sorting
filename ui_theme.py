@@ -1,11 +1,6 @@
-"""Windows 11 Fluent-style light theme drawn with ttk's "clam" engine and the bundled 10 pt Iansui font."""
-import ctypes
-import sys
-from pathlib import Path
+"""Windows 11 Fluent-style light theme drawn with ttk's "clam" engine and 10 pt Microsoft JhengHei UI."""
 import tkinter as tk
 from tkinter import font, ttk
-
-FONT_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "fonts" / "Iansui-Regular.ttf"
 
 # Layout sizes are written for 96 DPI; apply_theme measures the real ratio once per process.
 SCALE = 1.0
@@ -87,12 +82,6 @@ class TreeTooltip:
         self.item = None
 
 
-def load_bundled_font():
-    """Register the bundled Iansui font for this process only; returns the number of fonts added."""
-    FR_PRIVATE = 0x10
-    return ctypes.windll.gdi32.AddFontResourceExW(str(FONT_PATH), FR_PRIVATE, 0) if FONT_PATH.is_file() else 0
-
-
 def checkbox_image(root, fill, edge, mark):
     """Draw an anti-aliased rounded checkbox, with a check mark when mark is a color and a gap before the label."""
     from PIL import Image, ImageDraw, ImageTk
@@ -111,15 +100,13 @@ def checkbox_image(root, fill, edge, mark):
 def apply_theme(root):
     global SCALE
     SCALE = root.winfo_fpixels("1i") / 96
-    load_bundled_font()
-    # Tk lists Iansui by its localized name on Chinese Windows; JhengHei UI is the fallback since Segoe UI has no CJK glyphs.
-    installed = font.families(root)
-    family = next((name for name in ("芫荽", "Iansui", "Microsoft JhengHei UI") if name in installed), None)
+    # JhengHei UI ships with Windows and is hinted for small screen text; Segoe UI has no CJK glyphs.
+    family = "Microsoft JhengHei UI" if "Microsoft JhengHei UI" in font.families(root) else None
     for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont'):
         named = font.nametofont(name, root=root)
         named.configure(size=10, **({"family": family} if family else {}))
     background, surface, subtle = "#f3f3f3", "#ffffff", "#f9f9f9"
-    ink, muted, border, strong_border = "#1b1b1b", "#616161", "#e0e0e0", "#c8c8c8"
+    ink, muted, border, strong_border = "#1b1b1b", "#4b4b4b", "#e0e0e0", "#c8c8c8"
     accent, accent_hover, accent_pressed = "#005fb8", "#196ebf", "#3b83c9"
     hover, pressed, selected, disabled_bg, disabled_fg = "#f6f6f6", "#ededed", "#dbeaf8", "#f5f5f5", "#a0a0a0"
     heading = (font.nametofont("TkDefaultFont", root=root).cget("family"), 10, "bold")
