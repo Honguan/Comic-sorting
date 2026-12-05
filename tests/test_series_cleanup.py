@@ -95,13 +95,16 @@ class SeriesCleanupTests(unittest.TestCase):
                 if keep_other:
                     series.mkdir(parents=True, exist_ok=True)
                     (series / 'Other.cbz').write_bytes(b'PK')
+                    self.addCleanup((series / 'Other.cbz').unlink, missing_ok=True)
                 events = []
                 with mock.patch('gcs_client.upload_verified'):
                     complete_job(Job(chapter, 'translate'), 0, chapter, (True, '', None, chapter / 'result'), settings,
                                  str(self.output), True, threading.Event(), events.append, 'job', None)
-                self.assertFalse((series / 'Chapter 1.cbz').exists())
-                self.assertEqual([e for e in events if e[0] == 'result'], [('result', series)] if keep_other else [])
                 (series / 'Other.cbz').unlink(missing_ok=True)
+                self.assertFalse((series / 'Chapter 1.cbz').exists())
+                # Compare resolved paths: CI's temp folder is an 8.3 short name (RUNNER~1).
+                self.assertEqual([(e[0], Path(e[1]).resolve()) for e in events if e[0] == 'result'],
+                                 [('result', series.resolve())] if keep_other else [])
 
     def test_queue_uploads_before_cleaning_and_keeps_everything_on_failure(self):
         chapter = self.chapters[0]
