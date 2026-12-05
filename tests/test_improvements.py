@@ -10,7 +10,7 @@ from unittest import mock
 import comic_core
 from queue_worker import Job, run_jobs
 from test_comic_sorting import comic
-from tk_wait import wait_until
+from tk_support import SharedTkTestCase, wait_until
 
 
 class FileImprovementsTests(unittest.TestCase):
@@ -175,7 +175,7 @@ class FileImprovementsTests(unittest.TestCase):
             link.rmdir()
 
 
-class UIImprovementsTests(unittest.TestCase):
+class UIImprovementsTests(SharedTkTestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -184,16 +184,10 @@ class UIImprovementsTests(unittest.TestCase):
         self.patch = mock.patch.object(comic, "settings_path", return_value=self.settings_file)
         self.patch.start()
         self.addCleanup(self.patch.stop)
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.root.withdraw()
-        self.addCleanup(self.close_ui)
+        self.addCleanup(lambda: self.close_window(self.root))
         self.app = comic.FileAggregatorApp(self.root)
-
-    def close_ui(self):
-        for handle in self.root.tk.call("after", "info"):
-            self.root.tk.call("after", "cancel", handle)
-        self.root.update_idletasks()
-        self.root.destroy()
 
     def test_empty_paths_never_scan_or_cleanup_working_directory(self):
         for path in ("", "   "):

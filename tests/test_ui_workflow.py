@@ -10,7 +10,7 @@ from unittest import mock
 from test_comic_sorting import comic
 from queue_worker import Job
 import ui_theme
-from tk_wait import wait_until
+from tk_support import SharedTkTestCase, wait_until
 
 
 def detail_values(window):
@@ -62,7 +62,7 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(images['on'].width(), images['off'].width())
 
 
-class WorkflowTests(unittest.TestCase):
+class WorkflowTests(SharedTkTestCase):
     def test_status_batch_updates_controls_and_counts_once(self):
         q = self.app.translation_queue
         q.jobs = [Job(self.folder / f'Chapter {i}', 'translate') for i in range(3)]
@@ -183,15 +183,12 @@ class WorkflowTests(unittest.TestCase):
         self.settings = self.folder / "settings.json"
         self.patch = mock.patch.object(comic, "settings_path", return_value=self.settings)
         self.patch.start()
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.root.withdraw()
         self.app = comic.FileAggregatorApp(self.root)
 
     def tearDown(self):
-        for handle in self.root.tk.call("after", "info"):
-            self.root.tk.call("after", "cancel", handle)
-        self.root.update_idletasks()
-        self.root.destroy()
+        self.close_window(self.root)
         self.patch.stop()
         self.temp.cleanup()
 
@@ -1356,7 +1353,7 @@ class WorkflowTests(unittest.TestCase):
             q.start()
             thread.assert_not_called()
         self.root.destroy()
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.root.withdraw()
         self.app = comic.FileAggregatorApp(self.root)
         restored = self.app.translation_queue
@@ -1592,7 +1589,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(displayed_names(), ["Series 2", "Series 10"])
         self.root.update_idletasks()
         self.root.destroy()
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.root.withdraw()
         self.app = comic.FileAggregatorApp(self.root)
         self.app.apply_scan_data(base, data)
@@ -1913,7 +1910,7 @@ class WorkflowTests(unittest.TestCase):
             for handle in self.root.tk.call("after", "info"):
                 self.root.tk.call("after", "cancel", handle)
             self.root.destroy()
-            self.root = tk.Tk()
+            self.root = self.new_window()
             self.root.withdraw()
             self.app = comic.FileAggregatorApp(self.root)
             self.assertIs(self.app.translation_queue.open_after_completion.get(), expected)
@@ -2314,7 +2311,7 @@ class WorkflowTests(unittest.TestCase):
         saved = comic.load_json(self.settings, {})
         self.assertEqual(saved['window_size'], [900, 700])
         self.assertIs(saved['window_maximized'], False)
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.app = comic.FileAggregatorApp(self.root)
         self.root.update()
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (900, 700))
@@ -2435,7 +2432,7 @@ class WorkflowTests(unittest.TestCase):
         saved = comic.load_json(self.settings, {})
         self.assertEqual(saved['window_size'], [900, 700])
         self.assertIs(saved['window_maximized'], True)
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.app = comic.FileAggregatorApp(self.root)
         self.root.update()
         self.assertEqual(self.root.state(), 'zoomed')
@@ -2564,7 +2561,7 @@ class WorkflowTests(unittest.TestCase):
         for handle in self.root.tk.call('after', 'info'):
             self.root.tk.call('after', 'cancel', handle)
         self.root.destroy()
-        self.root = tk.Tk()
+        self.root = self.new_window()
         self.root.withdraw()
         self.app = comic.FileAggregatorApp(self.root)
         q = self.app.translation_queue
