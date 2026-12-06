@@ -382,6 +382,24 @@ class QueueWorkerTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     run_translation(*args)
 
+    def test_reused_session_trusts_finished_line_when_the_last_progress_line_is_late(self):
+        from queue_worker import TranslationSession
+        # Real log: BT printed 13/14, then "finished"; its closing 100% line came after the boundary.
+        for done in (13, 12):
+            script = (f"print('Translation:  93%| | {done}/14'); print('finished translating all dirs'); "
+                      "input(); print('Translation: 100%| | 14/14')")
+            args = ([sys.executable, '-u', '-c', script], self.root, None, threading.Event(), lambda *args: None)
+            session = TranslationSession(threading.Event())
+            try:
+                with self.subTest(done=done):
+                    if done == 13:
+                        self.assertIsNone(run_translation(*args, session=session, chapter=self.chapter(str(done))))
+                    else:  # More than the last page missing is still incomplete.
+                        with self.assertRaises(RuntimeError):
+                            run_translation(*args, session=session, chapter=self.chapter(str(done)))
+            finally:
+                session.close()
+
     def test_incomplete_normal_exit_preserves_old_results_and_blocks_followups(self):
         chapter = self.chapter()
         output = self.root / 'output'

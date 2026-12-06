@@ -178,6 +178,7 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
     failures = deque(maxlen=5)
     recent = deque(maxlen=20)
     stages = {}
+    pages_left = None  # Translation pages BT has not yet reported done
     ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
     owned = session is None
     session = session or TranslationSession(stop)
@@ -209,6 +210,9 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
             stage_progress = parse_bt_progress(line)
             if stage_progress:
                 stages[stage_progress[0]] = stage_progress[1]
+                counts = re.search(r"\|\s*(\d+)/(\d+)", line)
+                if stage_progress[0] == "Translation" and counts:
+                    pages_left = int(counts[2]) - int(counts[1])
                 progress(*stage_progress)
                 elapsed = re.search(r"\[(\d+(?::\d{2}){1,2})<", line)
                 if elapsed and timing is not None:
@@ -225,8 +229,11 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
             raise RuntimeError("已停止；未執行此項目的後續動作")
         if session.fatal.is_set():
             raise RuntimeError("\n".join(failures) + "；紀錄：{0}".format(log_path()))
-        # tqdm is the only completion signal BT prints per stage.
-        pipeline_complete = stages.get("Translation", 100) == 100
+        # tqdm is the only completion signal BT prints per stage. In a reused session BT's last-page tick can
+        # arrive only after the next folder starts, so the last page alone missing (at 90%+) is complete there;
+        # per-page results are still checked afterwards.
+        late_tick = boundary and pages_left == 1 and stages.get("Translation", 0) >= 90
+        pipeline_complete = stages.get("Translation", 100) == 100 or late_tick
         if code or not completed or failures or not pipeline_complete:
             # In a reused session the finished line marks this folder done even without progress lines.
             finished_with_anomalies = completed and pipeline_complete and (boundary or bool(stages))
