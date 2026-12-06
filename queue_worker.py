@@ -22,7 +22,7 @@ import bt_adapter
 
 BT_STAGES = bt_adapter.STAGES
 # BT prints a line per page; a chapter this long without any output has hung.
-STALL_SECONDS = 600
+STALL_SECONDS = 300
 STALL_TEXT = "BallonsTranslator 卡住：處理章節時 {0} 分鐘沒有任何輸出，已中止此章節"
 
 

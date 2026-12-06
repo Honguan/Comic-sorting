@@ -69,7 +69,7 @@
 | `PIPELINE_STOPPED` | 翻譯流程提前停止，未回報更明確原因 |
 | `PROCESS_EXIT` | 翻譯程序以非零代碼結束 |
 | `RUN_INCOMPLETE` | 翻譯程序未完成所有階段 |
-| `BT_STALLED` | BallonsTranslator 處理章節時 10 分鐘沒有任何輸出（卡住），已中止該程序並把此章標為失敗；佇列繼續下一章，重試即可 |
+| `BT_STALLED` | BallonsTranslator 處理章節時 5 分鐘沒有任何輸出（卡住），已中止該程序並把此章標為失敗；佇列繼續下一章，重試即可 |
 | `QUEUE_BLOCKED` | 同一資料夾的前置工作失敗，已略過此項 |
 | `RUN_INTERRUPTED` | 上次執行中斷，需確認成果後重試 |
 | `USER_CANCELLED` | 使用者或主佇列要求停止 |
