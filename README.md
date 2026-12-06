@@ -83,7 +83,7 @@ EXE 已包含本工具依賴，不需額外安裝 Python 或壓縮軟體；Ballo
 - 類型依名稱判斷：`Chapter 1` 為單一章節，`Chapter 1-30` 為整合資料夾（本工具已不提供整合功能，既有資料夾照常翻譯與匯出）；改名可能影響分類。
 - 設定或狀態檔損壞時停止相關操作並保留原檔，請修復或還原備份。日誌可能包含路徑及翻譯器輸出，分享前請檢查。
 
-問題排查：[錯誤碼說明](ERROR_CODES.md) · [專案檢查報告](docs/audit-2026-09-18.md)
+問題排查：[錯誤碼說明](ERROR_CODES.md)
 
 ## 開發與建置
 
@@ -98,8 +98,6 @@ py -3.10 -m PyInstaller --clean --noconfirm "Comic sorting.spec"
 輸出：`dist/Comic sorting.exe`。GitHub Actions 對 `main` 與 PR 執行測試及建置，`v*` 標籤觸發 Release。
 
 核心檔案：`Comic sorting.py`（主視窗與事件）、`comic_core.py`（掃描與檔案操作）、`queue_worker.py`（單程序工作執行）、`queue_markers.py`（章節前處理／翻譯標記）、`queue_phases.py`（只跑前處理／只翻譯）、`queue_parallel.py`（佇列入口與並行流程）、`gcs_client.py`（GCS 上傳，無介面）、`gcs_upload.py`（GCS 設定與上傳視窗）、`translation_queue.py`（佇列介面）、`pane_zoom.py`（放大／還原佇列的分隔線動畫）、`bt_adapter.py`（BallonsTranslator 公開介面轉接）、`queue_history.py`（歷史查詢與分頁）。並行佇列由前處理與翻譯兩個工作執行器組成；設定與歷史資料格式不變。
-
-效能量測：`py -3.10 -X utf8 benchmarks/benchmark_refactor.py`。只用合成資料，不執行翻譯；[重構與驗證報告](docs/refactor-2026-10-01.md) 記錄功能覆蓋、前後量測與限制。
 
 ## 授權
 
