@@ -400,6 +400,32 @@ class QueueWorkerTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_silent_translator_is_stopped_but_idle_waits_between_chapters_are_not(self):
+        import time
+        from queue_errors import error_info
+        from queue_worker import TranslationSession
+        # Each folder: one progress line, then finished; the second folder hangs without output.
+        script = ("import sys, time\n"
+                  "for n in range(2):\n"
+                  "    print('Translation: 100%| | 1/1', flush=True)\n"
+                  "    if n: time.sleep(60)\n"
+                  "    print('finished translating all dirs', flush=True)\n"
+                  "    sys.stdin.readline()\n")
+        args = ([sys.executable, '-u', '-c', script], self.root, None, threading.Event(), lambda *args: None)
+        session = TranslationSession(threading.Event())
+        try:
+            with mock.patch('queue_worker.STALL_SECONDS', 0.5):
+                self.assertIsNone(run_translation(*args, session=session, chapter=self.chapter('a')))
+                time.sleep(1)  # BT idles waiting for the next folder longer than the limit.
+                started = time.monotonic()
+                with self.assertRaises(RuntimeError) as caught:
+                    run_translation(*args, session=session, chapter=self.chapter('b'))
+            self.assertLess(time.monotonic() - started, 15)
+            self.assertEqual(error_info('failed', str(caught.exception))[0], 'BT_STALLED')
+            self.assertIsNone(session.process)  # The hung process was ended.
+        finally:
+            session.close()
+
     def test_incomplete_normal_exit_preserves_old_results_and_blocks_followups(self):
         chapter = self.chapter()
         output = self.root / 'output'

@@ -21,6 +21,9 @@ import bt_adapter
 
 
 BT_STAGES = bt_adapter.STAGES
+# BT prints a line per page; a chapter this long without any output has hung.
+STALL_SECONDS = 600
+STALL_TEXT = "BallonsTranslator 卡住：處理章節時 {0} 分鐘沒有任何輸出，已中止此章節"
 
 
 def parse_bt_progress(line):
@@ -81,6 +84,8 @@ class TranslationSession:
         self.watcher = None
         self.finished = threading.Event()
         self.fatal = threading.Event()
+        self.stalled = threading.Event()
+        self.last_output = None  # monotonic time of BT's last line while a chapter runs; None while idle
 
     def open(self, command, root, env, chapter, log_context):
         if self.stop.is_set():
@@ -94,6 +99,7 @@ class TranslationSession:
         self.close()
         self.finished.clear()
         self.fatal.clear()
+        self.stalled.clear()
         logger.info("[%s] translator_start command=%s cwd=%s", log_context, subprocess.list2cmdline(command), root)
         process = self.process = subprocess.Popen(
             command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -140,7 +146,10 @@ class TranslationSession:
 
     def watch(self):
         while not self.finished.wait(.2):
-            if self.stop.is_set() or self.fatal.is_set() or self.process.poll() is not None:
+            last = self.last_output
+            if last is not None and time.monotonic() - last > STALL_SECONDS:
+                self.stalled.set()
+            if self.stop.is_set() or self.fatal.is_set() or self.stalled.is_set() or self.process.poll() is not None:
                 self.terminate()
                 return
 
@@ -184,6 +193,7 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
     session = session or TranslationSession(stop)
     try:
         process = session.open(command, root, env, chapter, log_context)
+        session.last_output = time.monotonic()
         if owned:
             try:
                 process.stdin.write("exit\n")  # Answer BT's next-folder prompt up front.
@@ -192,6 +202,7 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
                 pass  # Read startup diagnostics even if the child already exited.
         boundary = False
         for line in process.stdout:
+            session.last_output = time.monotonic()
             line = redact(ansi.sub("", line).rstrip())
             if line:
                 logger.info("[%s] BT %s", log_context, line)
@@ -227,6 +238,10 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
                     "boundary" if boundary else "exit", code, completed, len(failures), stop.is_set())
         if stop.is_set():
             raise RuntimeError("已停止；未執行此項目的後續動作")
+        if session.stalled.is_set():
+            logger.error("[%s] translator_stalled seconds=%s", log_context, STALL_SECONDS)
+            detail = STALL_TEXT.format(STALL_SECONDS // 60) + "；紀錄：{0}".format(log_path())
+            raise RuntimeError("\n".join((detail, *recent)))
         if session.fatal.is_set():
             raise RuntimeError("\n".join(failures) + "；紀錄：{0}".format(log_path()))
         # tqdm is the only completion signal BT prints per stage. In a reused session BT's last-page tick can
@@ -254,6 +269,7 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
         session.close()
         raise
     finally:
+        session.last_output = None  # BT now idles until the next chapter; that wait is not a stall.
         if owned:
             session.close()
 

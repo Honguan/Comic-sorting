@@ -14,7 +14,7 @@ LOG_LOCK = (r"[ERROR  ] logger:setup_logging:113 - [WinError 32] "
 
 class QueueLogCleanupTests(unittest.TestCase):
     def session(self, diagnostics, *, finished=True, completed=True, code=0):
-        session = mock.Mock(fatal=threading.Event())
+        session = mock.Mock(fatal=threading.Event(), stalled=threading.Event())
 
         def open_process(command, root, env, chapter, log_context):
             lines = list(diagnostics)
