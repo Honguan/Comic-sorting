@@ -57,6 +57,7 @@
 | `PAGE_RANGE` | 翻譯頁數範圍無效或頁面已不存在 |
 | `NO_STAGE` | 未啟用任何處理階段 |
 | `RESULT_INCOMPLETE` | 翻譯結果不完整，已略過後續動作 |
+| `WEBP_NAME_CONFLICT` | 轉成 WebP 時同一頁有多個檔案（如 result 內的 `01.jpg` 與 `01.png`），檔名會撞在一起；請刪除舊格式檔案或關閉「轉成 WebP」後重新匯出 |
 | `EXPORT_PATH` | 匯出路徑未設定、互相包含或已被其他來源使用 |
 | `CBZ_INVALID` | CBZ 壓縮檔驗證失敗 |
 | `UNSAFE_PATH` | 操作路徑或符號連結不符合限制 |

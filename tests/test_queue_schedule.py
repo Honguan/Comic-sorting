@@ -43,7 +43,7 @@ class ScheduleTests(unittest.TestCase):
                 self.s.add(True, value)
         with self.assertRaises(ValueError):
             self.s.add(False, '2000-01-01 00:00')
-        for change in ('options', 'done', 'removed', 'pages'):
+        for change in ('options', 'done', 'removed'):
             self.job.status = 'pending'
             self.q.jobs = [self.job]
             self.s.options = lambda: ('stable',)
@@ -52,7 +52,6 @@ class ScheduleTests(unittest.TestCase):
             if change == 'options': self.s.options = lambda: ('changed',)
             if change == 'done': self.job.status = 'done'
             if change == 'removed': self.q.jobs = []
-            if change == 'pages': self.job.end_page = 2
             self.s.tick()
         self.q.start.assert_not_called()
 

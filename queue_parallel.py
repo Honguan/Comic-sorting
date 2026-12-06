@@ -1,10 +1,20 @@
-"""Two persistent phase workers, joined through durable chapter checkpoints."""
+"""Queue entry point and the parallel workflow: two phase workers joined through chapter checkpoints."""
 from datetime import datetime
 import threading
 import time
 
 from queue_phases import run_phased_jobs
-from queue_stats import merge_snapshots
+from queue_worker import run_jobs
+
+
+def run_queue(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint=None, blocked_jobs=()):
+    """Queue entry point: pick the workflow; the layers below never call back up."""
+    workflow = settings.get("bt_workflow", "normal")
+    if workflow == "parallel":
+        return run_parallel_jobs(jobs, settings, output, skip, stop, emit,
+                                 pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
+    runner = run_jobs if workflow == "normal" else run_phased_jobs  # Unknown names fail there.
+    return runner(jobs, settings, output, skip, stop, emit, pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
 
 
 def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
@@ -21,9 +31,14 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             path = job.path.resolve()
             previous[index] = paths.get(path)
             paths[path] = index
+        else:
+            # Export and cleanup skip preprocessing: the translate worker runs them in queue order.
+            states[index] = 'prepared'
+            ready[index].set()
     active = {'prepare': False, 'translate': False}
     totals = {'prepare': 0, 'translate': 0}
-    snapshots, timings = {}, {}
+    timings = {}
+    running = {}  # phase -> index of the job it is processing, so a crash can fail that job.
     paused_at = None
     paused_seconds = 0
 
@@ -40,7 +55,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             emit(('resumed', duration))
 
     def worker(phase):
-        terminal = None
+        terminals = set()  # Finished jobs not yet checkpointed; the translate phase may overlap two.
 
         def before(index):
             with lock:
@@ -61,20 +76,19 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             return False
 
         def persist():
-            nonlocal terminal
             if checkpoint is not None and not checkpoint():
                 stop.set()
                 return False
             with lock:
-                if terminal is not None:
-                    (ready if phase == 'prepare' else consumed)[terminal].set()
-                    terminal = None
+                if terminals:
+                    for index in terminals:
+                        (ready if phase == 'prepare' else consumed)[index].set()
+                    terminals.clear()
                     active[phase] = False
                 update_pause()
             return not stop.is_set()
 
         def forward(event):
-            nonlocal terminal
             kind = event[0]
             with lock:
                 if kind in ('done', 'run_time'):
@@ -83,8 +97,12 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     index, status = event[1:3]
                     if phase == 'prepare':
                         states[index] = status
-                    if status != 'running':
-                        terminal = index
+                    if status == 'running':
+                        running[phase] = index
+                    else:
+                        terminals.add(index)
+                        if running.get(phase) == index:
+                            del running[phase]
                 if kind == 'total':
                     totals[phase] = event[1]
                     emit(('total', sum(totals.values()) / 2))
@@ -94,22 +112,26 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     if old:
                         event = (kind, event[1], min(old[2], event[2]), event[3], old[4] + event[4])
                     timings[event[1]] = event
-                if kind in ('usage', 'jev_stats'):
-                    key = (kind, event[1], event[2].get('scope', ''))
-                    values = snapshots.setdefault(key, {})
-                    values[phase] = event[2]
-                    combined = merge_snapshots(values.values())
-                    event = (kind, event[1], combined)
                 emit(('phase_event', phase, event))
 
         try:
             run_phased_jobs(jobs, dict(settings, bt_workflow=phase), output, skip, stop,
                             forward, checkpoint=persist, blocked_jobs=blocked_jobs,
                             before_job=before)
-        except Exception:
+        except Exception as error:
             stop.set()
             from app_logging import logger
             logger.exception('parallel_phase_failed phase=%s', phase)
+            # Keep the raw message: queue_errors classifies it, and UNKNOWN_ERROR when nothing matches.
+            message = '{0}流程異常中止：{1}: {2}'.format(
+                '前處理' if phase == 'prepare' else '翻譯', type(error).__name__, error)
+            with lock:
+                index = running.pop(phase, None)
+                if index is not None and phase == 'prepare':
+                    states[index] = 'failed'
+            if index is not None:
+                emit(('phase_event', phase, ('status', index, 'failed', message)))
+            emit(('phase_failed', phase, message))
         finally:
             with lock:
                 active[phase] = False

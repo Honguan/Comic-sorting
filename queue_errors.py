@@ -2,7 +2,6 @@
 import re
 
 from app_logging import redact
-from ui_language import TRANSLATIONS, tr
 
 
 # Specific causes precede wrapper errors and generic HTTP/exit codes.
@@ -50,6 +49,7 @@ LOCAL_ERRORS = (
     ('NO_STAGE', '未啟用任何處理階段', ('請至少啟用一個 BallonsTranslator 處理階段',)),
     ('RESULT_INCOMPLETE', '翻譯結果不完整，已略過後續動作', ('翻譯結果不完整，未執行後續動作',)),
     ('EXPORT_PATH', '匯出路徑未設定、互相包含或已被其他來源使用', ('請設定 Komga 輸出路徑', '匯出與漫畫路徑不可互相包含', '輸出已屬於其他來源，請改用不同的 Komga 路徑或系列名稱：{0}')),
+    ('WEBP_NAME_CONFLICT', '轉成 WebP 後頁面檔名重複', ('轉成 WebP 後頁面名稱重複，請刪除同頁的舊格式檔案或關閉「轉成 WebP」後再匯出：{0}',)),
     ('CBZ_INVALID', 'CBZ 壓縮檔驗證失敗', ('CBZ 內容損壞', 'CBZ 圖片數量、順序或名稱不符', 'CBZ 含有子資料夾或非圖片檔案')),
     ('UNSAFE_PATH', '操作路徑或符號連結不符合限制', ('不允許刪除系列目錄外或符號連結資料夾',)),
 )
@@ -83,7 +83,7 @@ def error_info(status: str, error: str) -> tuple[str, str]:
         code = 'QUEUE_BLOCKED'
     elif status == 'cancelled':
         key = '上次執行中斷，請確認結果後重試'
-        code = ('RUN_INTERRUPTED' if error in (key, *TRANSLATIONS.get(key, {}).values())
+        code = ('RUN_INTERRUPTED' if error == key
                 else 'USER_CANCELLED')
     else:
         # Ignore info/warning logs and Python source lines in tracebacks: they may
@@ -96,8 +96,7 @@ def error_info(status: str, error: str) -> tuple[str, str]:
         if not code:
             for local_code, _, keys in LOCAL_ERRORS:
                 if any(prefix and prefix in text for key in keys
-                       for wording in (key, *TRANSLATIONS.get(key, {}).values())
-                       for prefix in [wording.split('{', 1)[0]]):
+                       for prefix in [key.split('{', 1)[0]]):
                     code = local_code
                     break
         if not code:
@@ -122,7 +121,17 @@ def error_info(status: str, error: str) -> tuple[str, str]:
                 code = 'PIPELINE_STOPPED'
             else:
                 code = 'RUN_WARNING' if status == 'done_warning' else 'UNKNOWN_ERROR'
-    return code, tr(REASONS[code])
+    return code, REASONS[code]
+
+
+def error_summary(status: str, error: str) -> str:
+    """Queue text: the classified reason, or the raw message's last line when no rule matched."""
+    code, reason = error_info(status, error)
+    if code in ('UNKNOWN_ERROR', 'RUN_WARNING'):
+        lines = [line.strip() for line in redact(str(error)).splitlines() if line.strip()]
+        if lines:
+            return re.sub(r'^\w+(?:Error|Exception): ', '', lines[-1])
+    return reason
 
 
 def error_details(status: str, error: str) -> str:

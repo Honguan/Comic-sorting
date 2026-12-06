@@ -22,9 +22,8 @@ class HistoryLoadingTests(unittest.TestCase):
 
     def save(self, identifier, size):
         save_run(self.path, dict(id=str(identifier), started_at='2026-10-01', status='done',
-            jobs=[dict(path=f'Manga/Chapter {i}', action='translate', status='done',
-                       usage={'total': dict(total_tokens=1000, requests=1, cost='0.01',
-                                           unpriced_requests=0, missing_usage_requests=0)}) for i in range(size)]))
+            jobs=[dict(path=f'Manga/Chapter {i}', action='translate', status='done', elapsed_seconds=61)
+                  for i in range(size)]))
 
     def test_only_expanded_children_load_and_refresh_preserves_selection(self):
         self.save('large', 300)
@@ -36,16 +35,13 @@ class HistoryLoadingTests(unittest.TestCase):
         window.load_children('large')
         self.assertEqual(len(window.tree.get_children('large')), 300)
         job = window.tree.get_children('large')[0]
-        window.load_children(job)
-        self.assertEqual([window.tree.item(i, 'text') for i in window.tree.get_children(job)], ['OCR', '翻譯', '合計'])
+        self.assertEqual(window.tree.get_children(job), ())  # Chapters are leaves; stage times are in the details.
         window.tree.item('large', open=True)
-        window.tree.item(job, open=True)
         window.tree.selection_set(job)
         window.refresh()
         self.assertEqual(window.tree.selection(), (job,))
         self.assertTrue(window.tree.item('large', 'open'))
-        self.assertTrue(window.tree.item(job, 'open'))
-        self.assertEqual(window.tree.set(job, 'tokens'), '1.00K')
+        self.assertEqual(window.tree.set(job, 'elapsed'), '00:01:01')
         self.assertEqual(self.path.read_bytes(), original)
 
     def test_pagination_and_bad_filter_preserve_page(self):

@@ -4,9 +4,8 @@ import math
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox
-from ui_language import tr
 from ui_theme import px
-from queue_phases import READY
+from queue_markers import READY
 
 
 class QueueSchedule:
@@ -24,25 +23,27 @@ class QueueSchedule:
 
     def options(self):
         q = self.queue
+        # Everything the cleanup confirmation describes: a change must not run unconfirmed deletions.
         return (q.installation.get(), q.config.get(), q.python.get(), q.export.get(),
-                q.cleanup.get(), q.app.komga_path.get(), q.app.skip_unchanged.get(), q.workflow_mode())
+                q.cleanup.get(), q.cleanup_result.get(), q.remove_series.get(), q.app.base_path.get(),
+                q.app.export_webp.get(), q.app.komga_path.get())
 
     @staticmethod
     def signature(job):
-        return job.path, job.action, job.start_page, job.end_page, job.range_export
+        return job.path, job.action
 
     def add(self, countdown, value):
         q = self.queue
         if q.running or q.app.manga_busy:
-            raise ValueError(tr('請在佇列閒置時新增排程。'))
+            raise ValueError('請在佇列閒置時新增排程。')
         if countdown:
             minutes = float(value)
             if not math.isfinite(minutes) or minutes <= 0 or minutes > 525600:
-                raise ValueError(tr('倒數分鐘須大於 0 且不超過 525600。'))
+                raise ValueError('倒數分鐘須大於 0 且不超過 525600。')
         else:
             due = datetime.strptime(value.strip(), '%Y-%m-%d %H:%M')
             if due <= datetime.now():
-                raise ValueError(tr('請設定未來的日期時間。'))
+                raise ValueError('請設定未來的日期時間。')
             deadline = None
         jobs = q.configure_start(q.start_targets())
         if not jobs or not q.validate(jobs=jobs):
@@ -58,7 +59,7 @@ class QueueSchedule:
             due = datetime.now() + timedelta(minutes=minutes)
             deadline = time.monotonic() + minutes * 60
         elif due <= datetime.now():
-            raise ValueError(tr('請設定未來的日期時間。'))
+            raise ValueError('請設定未來的日期時間。')
         self.entries.append(dict(due=due, deadline=deadline, jobs=[(job, self.signature(job)) for job in jobs],
                                  options=self.options(), status='等待'))
         self.refresh()
@@ -97,16 +98,16 @@ class QueueSchedule:
             self.window.lift()
             return
         self.window = window = tk.Toplevel(self.queue.app.root)
-        window.title(tr('排程啟動'))
+        window.title('排程啟動')
         window.geometry(f"{px(820)}x{px(520)}")
         window.minsize(px(720), px(440))
-        ttk.Label(window, text=tr('一次性排程；需保持程式開啟。忙碌時等待，關閉程式即取消。'), wraplength=px(720)).pack(pady=px(8))
+        ttk.Label(window, text='一次性排程；需保持程式開啟。忙碌時等待，關閉程式即取消。', wraplength=px(720)).pack(pady=px(8))
         self.tabs = ttk.Notebook(window)
         self.tabs.pack(fill='x', padx=px(8))
         countdown = ttk.Frame(self.tabs, padding=px(10))
         fixed = ttk.Frame(self.tabs, padding=px(10))
-        self.tabs.add(countdown, text=tr('倒數啟動'))
-        self.tabs.add(fixed, text=tr('指定日期時間'))
+        self.tabs.add(countdown, text='倒數啟動')
+        self.tabs.add(fixed, text='指定日期時間')
         future = datetime.now() + timedelta(hours=1)
         self.hours = tk.StringVar(window, '1')
         self.minutes = tk.StringVar(window, '0')
@@ -115,21 +116,21 @@ class QueueSchedule:
         self.minute = tk.StringVar(window, future.strftime('%M'))
         for variable, maximum, label in ((self.hours, 8760, '小時'), (self.minutes, 59, '分鐘')):
             ttk.Spinbox(countdown, from_=0, to=maximum, textvariable=variable, width=6).pack(side='left')
-            ttk.Label(countdown, text=tr(label)).pack(side='left', padx=px(4, 12))
+            ttk.Label(countdown, text=label).pack(side='left', padx=px(4, 12))
         def preset(minutes):
             self.hours.set(str(minutes // 60))
             self.minutes.set(str(minutes % 60))
         for minutes in (15, 30, 60, 120):
-            ttk.Button(countdown, text=f'{minutes} ' + tr('分鐘'), width=0,
+            ttk.Button(countdown, text=f'{minutes} ' + '分鐘', width=0,
                        command=lambda value=minutes: preset(value)).pack(side='left', padx=px(2))
-        ttk.Label(fixed, text=tr('日期')).pack(side='left', padx=px(0, 4))
+        ttk.Label(fixed, text='日期').pack(side='left', padx=px(0, 4))
         ttk.Entry(fixed, textvariable=self.date, width=12).pack(side='left')
         ttk.Label(fixed, text=' YYYY-MM-DD ').pack(side='left')
         for variable, maximum, label in ((self.hour, 23, '時'), (self.minute, 59, '分')):
             ttk.Spinbox(fixed, from_=0, to=maximum, textvariable=variable, width=4, wrap=True).pack(side='left')
-            ttk.Label(fixed, text=tr(label)).pack(side='left', padx=px(4, 8))
+            ttk.Label(fixed, text=label).pack(side='left', padx=px(4, 8))
         for days, label in ((0, '今天'), (1, '明天')):
-            ttk.Button(fixed, text=tr(label), width=0, command=lambda days=days:
+            ttk.Button(fixed, text=label, width=0, command=lambda days=days:
                        self.date.set((datetime.now() + timedelta(days=days)).strftime('%Y-%m-%d'))).pack(side='left', padx=px(2))
         row = ttk.Frame(window, padding=px(8, 8))
         row.pack(fill='x')
@@ -140,8 +141,8 @@ class QueueSchedule:
                 is_countdown, value, _ = self.form_value()
                 self.add(is_countdown, value)
             except (ValueError, OverflowError) as error:
-                messagebox.showerror(tr('排程啟動'), str(error), parent=window)
-        self.add_button = ttk.Button(row, text=tr('新增排程'), command=add)
+                messagebox.showerror('排程啟動', str(error), parent=window)
+        self.add_button = ttk.Button(row, text='新增排程', command=add)
         self.add_button.pack(side='right')
         for variable in (self.hours, self.minutes, self.date, self.hour, self.minute):
             variable.trace_add('write', lambda *_: self.update_preview())
@@ -151,11 +152,11 @@ class QueueSchedule:
             self.entries[:] = [entry for entry in self.entries if str(id(entry)) not in selected]
             self.refresh()
         # Packed before the expanding table so the table cannot push it out of the window.
-        self.remove_button = ttk.Button(window, text=tr('刪除選取排程'), command=remove)
+        self.remove_button = ttk.Button(window, text='刪除選取排程', command=remove)
         self.remove_button.pack(side='bottom', pady=px(8))
         self.table = ttk.Treeview(window, columns=('time', 'count', 'status'), show='headings', selectmode='extended')
         for key, title in [('time', '啟動時間'), ('count', '工作數'), ('status', '狀態')]:
-            self.table.heading(key, text=tr(title))
+            self.table.heading(key, text=title)
         self.table.pack(fill='both', expand=True, padx=px(8), pady=px(8, 0))
         self.refresh()
 
@@ -175,17 +176,17 @@ class QueueSchedule:
                 value = f'{self.date.get().strip()} {hour:02}:{minute:02}'
                 due = datetime.strptime(value, '%Y-%m-%d %H:%M')
         except (ValueError, OverflowError):
-            raise ValueError(tr('請輸入有效的日期與時間，倒數須大於 0 且不超過一年。')) from None
+            raise ValueError('請輸入有效的日期與時間，倒數須大於 0 且不超過一年。') from None
         if due <= datetime.now():
-            raise ValueError(tr('請設定未來的日期時間。'))
+            raise ValueError('請設定未來的日期時間。')
         return countdown, value, due
 
     def update_preview(self):
         try:
             _, _, due = self.form_value()
-            text = tr('預計啟動（本機時間）：{0}').format(due.strftime('%Y-%m-%d %H:%M'))
+            text = '預計啟動（本機時間）：{0}'.format(due.strftime('%Y-%m-%d %H:%M'))
             if self.queue.running or self.queue.app.manga_busy:
-                raise ValueError(tr('請在佇列閒置時新增排程。'))
+                raise ValueError('請在佇列閒置時新增排程。')
             enabled = True
         except ValueError as error:
             text, enabled = str(error), False
@@ -198,7 +199,7 @@ class QueueSchedule:
         self.update_preview()
         for entry in self.entries:
             key = str(id(entry))
-            values = (entry['due'].strftime('%Y-%m-%d %H:%M:%S'), len(entry['jobs']), tr(entry['status']))
+            values = (entry['due'].strftime('%Y-%m-%d %H:%M:%S'), len(entry['jobs']), entry['status'])
             if self.table.exists(key):
                 self.table.item(key, values=values)
             else:

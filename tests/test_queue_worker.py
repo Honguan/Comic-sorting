@@ -9,44 +9,10 @@ from unittest import mock
 
 from comic_core import export_chapter, output_path_for, save_json
 from queue_worker import BT_STAGES, Job, parse_bt_progress, run_jobs, run_translation
+from queue_markers import TRANSLATED
 
 
 class QueueWorkerTests(unittest.TestCase):
-    def test_native_completion_overrides_stale_progress_for_matching_job_only(self):
-        import io
-        from contextlib import redirect_stdout
-        from types import SimpleNamespace
-        from bt_run_bridge import install_session
-        for finished in (True, False):
-            for matching in (True, False):
-                with self.subTest(finished=finished, matching=matching):
-                    class Window:
-                        def on_run_imgtrans(self): pass
-                        def run_next_dir(self): pass
-                    request = dict(token='job', pages=None)
-                    install_session(Window, SimpleNamespace(pbar={}), request)
-                    window = Window()
-                    window.exec_dirs = []
-                    window.imsave_thread = SimpleNamespace(isRunning=lambda: False)
-                    window.module_manager = SimpleNamespace(proj_finished=lambda: finished)
-                    window.app = mock.Mock()
-                    output = io.StringIO()
-                    with redirect_stdout(output), mock.patch('sys.stdin', io.StringIO('exit\n')):
-                        window.run_next_dir()
-                    progress = '94%| | 16/17' if finished else '100%| | 17/17'
-                    transcript = 'Translation: ' + progress + '\n' + output.getvalue()
-                    if not matching:
-                        transcript = transcript.replace('FINISHED:job:', 'FINISHED:previous:')
-                    process = mock.Mock(stdout=io.StringIO(transcript))
-                    session = mock.Mock(fatal=threading.Event())
-                    session.open.return_value = process
-                    args = ([], self.root, None, threading.Event(), lambda *values: None)
-                    if (finished and matching) or (not finished and not matching):
-                        self.assertIsNone(run_translation(*args, session=session, request=request))
-                    else:
-                        with self.assertRaises(RuntimeError):
-                            run_translation(*args, session=session, request=request)
-
     def test_stale_progress_uses_completion_and_still_checks_results(self):
         script = "print('Text Detection: 94%| | 17/18'); print('Translation: 100%| | 18/18'); print('finished translating all dirs')"
         config = self.root / 'config.json'
@@ -304,6 +270,7 @@ class QueueWorkerTests(unittest.TestCase):
                     mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
                     mock.patch("queue_worker.run_translation"):
                 events = []
+                (chapter / TRANSLATED).unlink(missing_ok=True)  # translate again on every pass
                 run_jobs([Job(chapter, "translate")], dict(settings, bt_export=exporting, bt_cleanup=exporting),
                          str(output), True, threading.Event(), events.append)
                 expected = output_path_for(output, chapter.parent, chapter) if exporting else chapter / "result"
@@ -311,6 +278,71 @@ class QueueWorkerTests(unittest.TestCase):
                 self.assertEqual([e for e in events if e[0] == "result"], [("result", expected)])
                 self.assertGreater(events.index(("result", expected)), events.index(("status", 0, "done", "")))
                 self.assertEqual((chapter / "mask" / "keep.png").exists(), not exporting)
+
+    def test_export_overlaps_next_translation_but_dependent_jobs_wait(self):
+        import comic_core
+        first, second = self.chapter("Chapter 1"), self.chapter("Chapter 2")
+        output = self.root / "output"
+        second_started, overlapped, calls = threading.Event(), [], []
+
+        def translate(*_args, **_kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                second_started.set()
+
+        def export(series, chapter, *args, **kwargs):
+            if Path(chapter) == first:
+                # Chapter 1 keeps exporting until Chapter 2 has started translating.
+                overlapped.append(second_started.wait(5))
+            return comic_core.export_chapter(series, chapter, *args, **kwargs)
+
+        events = []
+        with mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
+                mock.patch("queue_worker.run_translation", side_effect=translate), \
+                mock.patch("queue_worker.export_chapter", side_effect=export):
+            run_jobs([Job(first, "translate"), Job(second, "translate"), Job(first, "cleanup")],
+                     dict(bt_path="installed", bt_config="", bt_export=True), str(output), True,
+                     threading.Event(), events.append)
+        self.assertEqual(overlapped, [True])
+        statuses = [event[1:3] for event in events if event[0] == "status"]
+        self.assertEqual(sorted(statuses), sorted([(0, "running"), (0, "done"), (1, "running"), (1, "done"),
+                                                   (2, "running"), (2, "done")]))
+        # The cleanup of Chapter 1 starts only after Chapter 1 finished exporting.
+        self.assertLess(statuses.index((0, "done")), statuses.index((2, "running")))
+        self.assertLess(statuses.index((1, "done")), statuses.index((2, "running")))
+        totals = [event[1] for event in events if event[0] == "total"]
+        self.assertEqual(totals, [1, 2, 3])
+        stages = [event for event in events if event[0] == "stage"]
+        self.assertIn(("stage", "匯出", 100, "Chapter 1"), stages)
+        self.assertTrue(output_path_for(output, first.parent, first).exists())
+        self.assertTrue(output_path_for(output, second.parent, second).exists())
+
+    def test_retry_after_failed_export_continues_without_translating_again(self):
+        chapter = self.chapter()
+        output = self.root / "output"
+        settings = dict(bt_path="installed", bt_config="")
+        with mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
+                mock.patch("queue_worker.run_translation", return_value="LLM failed on page 2") as translate:
+            run_jobs([Job(chapter, "translate")], settings, str(output), True, threading.Event(), lambda e: None)
+            self.assertFalse((chapter / TRANSLATED).exists())  # a run with errors never counts as translated
+            translate.return_value = None
+            # Export fails after a clean translation (the Komga path is a file).
+            blocker = self.root / "blocker"
+            blocker.write_bytes(b"")
+            events = []
+            run_jobs([Job(chapter, "translate")], dict(settings, bt_export=True), str(blocker), True,
+                     threading.Event(), events.append)
+            self.assertEqual([e[2] for e in events if e[0] == "status"][-1], "failed")
+            self.assertEqual(translate.call_count, 2)
+            events = []
+            run_jobs([Job(chapter, "translate")], dict(settings, bt_export=True), str(output), True,
+                     threading.Event(), events.append)
+            self.assertEqual(translate.call_count, 2)
+            self.assertIn(("status", 0, "done", "翻譯已完成，從匯出繼續"), events)
+            self.assertTrue(output_path_for(output, chapter.parent, chapter).is_file())
+            (chapter / "0.png").write_bytes(b"new source")  # a changed source must be translated again
+            run_jobs([Job(chapter, "translate")], settings, str(output), True, threading.Event(), lambda e: None)
+            self.assertEqual(translate.call_count, 3)
 
     def test_subprocess_failure_keeps_twenty_clean_diagnostic_lines(self):
         script = ("print('\\x1b[31mERROR\\x1b[0m'); "
@@ -323,22 +355,6 @@ class QueueWorkerTests(unittest.TestCase):
         self.assertNotIn("\x1b", detail)
         self.assertEqual(detail.splitlines()[1:],
                          ["ERROR"] + [f"line{i}" for i in range(6, 25)] + ["finished translating all dirs"])
-
-    def test_retry_notifications_count_recovery_once_and_not_usage_or_exhaustion(self):
-        lines = [
-            '[WARNING] llm_chat:request_chat_completion:366 - Codex retryable failure: timeout. Attempt 1/3',
-            '[ERROR] trans_llm:_translate:1253 - Failed to parse matching translation count for prompt:',
-            '[WARNING] trans_llm:_translate:1260 - LLM translation failed due to count mismatch. Attempt: 1',
-            '[INFO] trans_llm:_translate:1334 - Codex timeout rescue: page=1.jpg, Jev checks=1; retrying translation once.',
-            '[INFO] trans_llm:_log_token_usage:1160 - LLM token usage: page=1.jpg, attempt=2',
-            '[ERROR] llm_chat:request_chat_completion:360 - Codex retry budget exhausted after 3 attempts',
-        ]
-        retry = mock.Mock()
-        script = f"lines = {lines!r}; [print(line) for line in lines]; input()"
-        with self.assertRaises(RuntimeError):
-            run_translation([sys.executable, '-u', '-c', script], self.root, None,
-                            threading.Event(), lambda *args: None, retry=retry)
-        self.assertEqual(retry.call_count, 3)
 
     def test_recovered_llm_parse_error_does_not_fail_completed_translation(self):
         lines = [
@@ -365,6 +381,24 @@ class QueueWorkerTests(unittest.TestCase):
             else:
                 with self.assertRaises(RuntimeError):
                     run_translation(*args)
+
+    def test_reused_session_trusts_finished_line_when_the_last_progress_line_is_late(self):
+        from queue_worker import TranslationSession
+        # Real log: BT printed 13/14, then "finished"; its closing 100% line came after the boundary.
+        for done in (13, 12):
+            script = (f"print('Translation:  93%| | {done}/14'); print('finished translating all dirs'); "
+                      "input(); print('Translation: 100%| | 14/14')")
+            args = ([sys.executable, '-u', '-c', script], self.root, None, threading.Event(), lambda *args: None)
+            session = TranslationSession(threading.Event())
+            try:
+                with self.subTest(done=done):
+                    if done == 13:
+                        self.assertIsNone(run_translation(*args, session=session, chapter=self.chapter(str(done))))
+                    else:  # More than the last page missing is still incomplete.
+                        with self.assertRaises(RuntimeError):
+                            run_translation(*args, session=session, chapter=self.chapter(str(done)))
+            finally:
+                session.close()
 
     def test_incomplete_normal_exit_preserves_old_results_and_blocks_followups(self):
         chapter = self.chapter()

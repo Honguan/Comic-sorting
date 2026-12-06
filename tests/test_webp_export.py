@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import unittest
 import zipfile
@@ -36,6 +37,19 @@ class WebpExportTests(unittest.TestCase):
         self.assertEqual(export_chapter(self.chapter.parent, self.chapter, self.output, state)[0], 'updated')
         with zipfile.ZipFile(archive) as cbz:
             self.assertEqual(cbz.namelist(), ['1.png', '2.jpg', '3.png'])
+
+    def test_stale_results_in_an_old_format_are_ignored(self):
+        # An earlier run saved WebP results; the new run saved PNG. Only the newest copy is a page.
+        for name in ('1', '2', '3'):
+            stale = self.chapter / 'result' / f'{name}.webp'
+            Image.new('RGB', (40, 30), 10).save(stale)
+            os.utime(stale, (1, 1))
+        action, archive = export_chapter(self.chapter.parent, self.chapter, self.output, {}, webp=True)
+        self.assertEqual(action, 'created')
+        with zipfile.ZipFile(archive) as cbz:
+            self.assertEqual(cbz.namelist(), ['1.webp', '2.webp', '3.webp'])
+            with Image.open(io.BytesIO(cbz.read('2.webp'))) as page:
+                self.assertNotEqual(page.convert('RGB').getpixel((0, 0)), (10, 10, 10))
 
     def test_name_collision_after_conversion_is_rejected(self):
         Image.new('RGB', (10, 10)).save(self.chapter / 'result' / '1.jpg')
