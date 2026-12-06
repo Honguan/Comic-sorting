@@ -688,7 +688,8 @@ def rescan_series(base, data, series_paths):
     if any(target == base or base not in target.parents for target in targets):
         return scan_folder_data(base)
     folders, groups, updates, sizes, ready, details, counts = data
-    stale = lambda chapter: any(target in Path(chapter).parents for target in targets)
+    # Look each chapter's parents up in the set: checking every target per chapter took ~30 s for ~100 series.
+    stale = lambda chapter: not targets.isdisjoint(Path(chapter).parents)
     folders = [item for item in folders if not stale(item[0])]
     groups = {series: chapters for series, chapters in groups.items() if not stale(Path(series) / "_")}
     updates, sizes, details, counts = ({chapter: value for chapter, value in mapping.items() if not stale(chapter)}
