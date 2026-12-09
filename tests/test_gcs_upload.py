@@ -8,9 +8,10 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from gcs_client import GcsClient, run, validate_settings
+from gcs_client import GcsClient, UploadError, run, upload_verified, validate_settings
 
 
 def md5(data):
@@ -19,7 +20,7 @@ def md5(data):
 
 class FakeGcs(BaseHTTPRequestHandler):
     """Minimal JSON API: list, resumable init and PUT. corrupt=True returns a wrong md5Hash."""
-    objects, uploads, corrupt, fail_names, types = {}, [], False, set(), {}
+    objects, uploads, corrupt, fail_names, types, drops = {}, [], False, set(), {}, 0
 
     def reply(self, status, body=b'', headers=()):
         self.send_response(status)
@@ -47,6 +48,10 @@ class FakeGcs(BaseHTTPRequestHandler):
     def do_PUT(self):
         name = unquote(self.path.removeprefix('/session/'))
         data = self.rfile.read(int(self.headers['Content-Length']))
+        if FakeGcs.drops:
+            FakeGcs.drops -= 1
+            self.close_connection = True
+            return  # Hang up without an answer, like the SSL EOF seen in the queue log.
         if name in self.fail_names:
             return self.reply(503, b'{"error":{"message":"backend error"}}')
         self.uploads.append(name)
@@ -61,6 +66,7 @@ class FakeGcs(BaseHTTPRequestHandler):
 class GcsUploadTests(unittest.TestCase):
     def setUp(self):
         FakeGcs.objects, FakeGcs.uploads, FakeGcs.corrupt, FakeGcs.fail_names, FakeGcs.types = {}, [], False, set(), {}
+        FakeGcs.drops = 0
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), FakeGcs)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.client = GcsClient(lambda refresh=False: 'tok', f'http://127.0.0.1:{self.server.server_port}')
@@ -132,6 +138,28 @@ class GcsUploadTests(unittest.TestCase):
         self.assertEqual((summary['failed'], summary['deleted']), (1, 2))
         self.assertTrue((self.source / '作品 A/第1話.cbz').exists())
         self.assertTrue(any('503' in entry[1] for entry in self.log if entry[0] == 'log'))
+
+    def test_queue_upload_retries_dropped_connections_but_not_http_errors(self):
+        config = dict(bucket='manga-komga')
+        path = self.source / '作品 A/第1話.cbz'
+        with mock.patch('gcs_client.UPLOAD_RETRY_DELAYS', (0, 0)):
+            FakeGcs.drops = 2
+            upload_verified(config, path, 'a.cbz', threading.Event(), self.client)
+            self.assertEqual((FakeGcs.uploads, FakeGcs.objects['a.cbz']), (['a.cbz'], b'cbz-a1'))
+            FakeGcs.drops = 3
+            with self.assertRaisesRegex(UploadError, '網路連線失敗'):
+                upload_verified(config, path, 'b.cbz', threading.Event(), self.client)
+            self.assertEqual(FakeGcs.drops, 0)  # One try plus two retries, then give up.
+            FakeGcs.fail_names = {'c.cbz'}
+            with mock.patch.object(self.client, 'upload', wraps=self.client.upload) as upload:
+                with self.assertRaisesRegex(UploadError, '503'):
+                    upload_verified(config, path, 'c.cbz', threading.Event(), self.client)
+                self.assertEqual(upload.call_count, 1)
+            stop = mock.Mock(is_set=lambda: False, wait=lambda delay: True)  # Stop pressed during the wait.
+            FakeGcs.drops = 1
+            with self.assertRaisesRegex(UploadError, '網路連線失敗'):
+                upload_verified(config, path, 'd.cbz', stop, self.client)  # Stop skips the retry wait.
+            self.assertNotIn('d.cbz', FakeGcs.objects)
 
     def test_dry_run_changes_nothing_and_survives_missing_bucket(self):
         self.client.api = self.client.api + '/missing'

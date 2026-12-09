@@ -156,10 +156,22 @@ class GcsClient:
 _token = GcloudToken()  # One cached gcloud token for queue uploads.
 
 
+UPLOAD_RETRY_DELAYS = (5, 30)  # Seconds before each retry of a dropped connection.
+
+
 def upload_verified(config, path, name, stop, client=None):
     """Upload one finished file and raise unless the cloud copy's MD5 and size match."""
     size = path.stat().st_size
-    sent, result = (client or GcsClient(_token)).upload(config['bucket'], name, path, size, stop)
+    client = client or GcsClient(_token)
+    for delay in UPLOAD_RETRY_DELAYS + (None,):
+        try:
+            sent, result = client.upload(config['bucket'], name, path, size, stop)
+            break
+        except UploadError as error:
+            # Only a dropped connection is worth repeating; HTTP answers fail the same way again.
+            cause = error.__cause__
+            if delay is None or not isinstance(cause, OSError) or isinstance(cause, HTTPError) or stop.wait(delay):
+                raise
     if result.get('md5Hash') != sent or int(result.get('size', -1)) != size:
         raise UploadError('上傳後 MD5 或大小與雲端不一致')
 
