@@ -67,13 +67,15 @@ def completed_jobs(record):
 
 
 def history_totals(path):
-    counts = dict(runs=0, jobs=0, elapsed_seconds=0)
-    # ponytail: scan stored runs on refresh; persist aggregates if history scanning becomes slow.
-    for record in iter_runs(path):
-        counts['runs'] += 1
-        counts['jobs'] += completed_jobs(record)
-        counts['elapsed_seconds'] += record.get('elapsed_seconds') or 0
-    return counts
+    """All-history totals summed inside SQLite, so no stored run is decoded in Python."""
+    if not Path(path).exists():
+        return dict(runs=0, jobs=0, elapsed_seconds=0)
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+        runs, jobs, elapsed = db.execute(
+            "SELECT count(*), coalesce(sum((SELECT count(*) FROM json_each(data, '$.jobs')"
+            " WHERE json_extract(value, '$.status') IN ('done', 'done_warning'))), 0),"
+            " total(json_extract(data, '$.elapsed_seconds')) FROM runs").fetchone()
+    return dict(runs=runs, jobs=jobs, elapsed_seconds=elapsed)
 
 
 class HistoryWindow(tk.Toplevel):

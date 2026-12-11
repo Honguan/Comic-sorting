@@ -9,12 +9,17 @@ from queue_history import find_runs, history_totals, save_run
 
 
 class HistoryStorageTests(unittest.TestCase):
-    def test_grand_totals_count_every_run(self):
+    def test_grand_totals_count_every_run_without_decoding_records(self):
         from unittest.mock import patch
-        record = dict(jobs=[dict(status='done')], elapsed_seconds=1)
-        with patch('queue_history.iter_runs', return_value=(record for _ in range(1000))):
-            result = history_totals('unused.sqlite3')
-        self.assertEqual(result, dict(runs=1000, jobs=1000, elapsed_seconds=1000))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'history.sqlite3'
+            for index in range(1000):
+                save_run(path, dict(id=str(index), started_at='2026-10-01', elapsed_seconds=1, jobs=[
+                    dict(path='Chapter', status='done'), dict(path='Other', status='done_warning'),
+                    dict(path='Failed', status='failed')]))
+            with patch('queue_history.json.loads', side_effect=AssertionError('decoded a run')):
+                result = history_totals(path)
+        self.assertEqual(result, dict(runs=1000, jobs=2000, elapsed_seconds=1000))
 
     def test_updated_checkpoint_search_uses_current_paths(self):
         with tempfile.TemporaryDirectory() as temp:
