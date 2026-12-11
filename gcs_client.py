@@ -156,7 +156,8 @@ class GcsClient:
 _token = GcloudToken()  # One cached gcloud token for queue uploads.
 
 
-UPLOAD_RETRY_DELAYS = (5, 30)  # Seconds before each retry of a dropped connection.
+UPLOAD_RETRY_DELAYS = (5, 30)  # Seconds before each retry of a dropped connection or a temporary cloud error.
+RETRY_STATUS = {408, 429, 500, 502, 503, 504}  # Google's list of temporary errors worth repeating.
 
 
 def upload_verified(config, path, name, stop, client=None):
@@ -168,9 +169,11 @@ def upload_verified(config, path, name, stop, client=None):
             sent, result = client.upload(config['bucket'], name, path, size, stop)
             break
         except UploadError as error:
-            # Only a dropped connection is worth repeating; HTTP answers fail the same way again.
+            # Other HTTP answers (auth, missing bucket) and MD5 mismatches fail the same way again.
             cause = error.__cause__
-            if delay is None or not isinstance(cause, OSError) or isinstance(cause, HTTPError) or stop.wait(delay):
+            temporary = (cause.code in RETRY_STATUS if isinstance(cause, HTTPError)
+                         else isinstance(cause, OSError))
+            if delay is None or not temporary or stop.wait(delay):
                 raise
     if result.get('md5Hash') != sent or int(result.get('size', -1)) != size:
         raise UploadError('上傳後 MD5 或大小與雲端不一致')
@@ -245,9 +248,7 @@ def run(config, client, dry_run, stop, report, now=None, only=None):
                     summary['same'] += 1
                     report('log', '雲端已相同，略過上傳：{0}'.format(name))
                 else:
-                    sent, result = client.upload(bucket, name, path, stat.st_size, stop)
-                    if result.get('md5Hash') != sent or int(result.get('size', -1)) != stat.st_size:
-                        raise UploadError('上傳後 MD5 或大小與雲端不一致')
+                    upload_verified(config, path, name, stop, client)
                     summary['uploaded'] += 1
                     report('log', '已上傳並驗證：{0}'.format(name))
                 if config['delete']:
