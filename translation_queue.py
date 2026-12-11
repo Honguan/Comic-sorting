@@ -249,7 +249,6 @@ class TranslationQueue:
 
     def build_footer(self, footer, copy_paths):
         """Run buttons, operations menu, progress, elapsed time and the View menu."""
-        app = self.app
         row = ttk.Frame(footer)
         row.pack(fill="x")
         details_row = ttk.Frame(footer)
@@ -545,7 +544,6 @@ class TranslationQueue:
         if width < 100 or getattr(self, "_queue_width", None) == width:
             return
         self._queue_width = width
-        app = self.app
         for column, button in enumerate(self.footer_buttons):
             button.grid(row=0, column=column, sticky="w", padx=px(2), pady=px(2))
         row = column = used = 0
