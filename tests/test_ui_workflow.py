@@ -83,6 +83,25 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(summary.call_count, 1)
         self.assertIn('失敗 3', q.summary.get())
 
+    def test_failed_event_handler_stops_the_queue_but_keeps_polling(self):
+        q = self.app.translation_queue
+        q.jobs = [Job(self.folder / 'Chapter 1', 'translate')]
+        q.active_jobs = tuple(q.jobs)
+        q.events.put(('status', 5, 'failed', 'no such job'))
+        self.addCleanup(q.stop.clear)
+        with mock.patch.object(self.app.root, 'after') as after, self.assertRaises(IndexError):
+            q.poll()
+        self.assertTrue(q.stop.is_set())
+        after.assert_called_once_with(50, q.poll)
+
+    def test_failed_library_event_handler_unlocks_the_library(self):
+        self.app.set_manga_busy(True)
+        self.app.events.put(('cleanup_error', OSError('disk')))
+        with mock.patch('tkinter.messagebox.showerror', side_effect=RuntimeError('dialog failed')), \
+                self.assertRaises(RuntimeError):
+            self.app.poll_events()
+        self.assertFalse(self.app.manga_busy)
+
     def test_settings_offer_native_interface(self):
         from tkinter import ttk
         q = self.app.translation_queue

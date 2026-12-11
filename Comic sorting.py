@@ -808,6 +808,15 @@ class FileAggregatorApp:
             self.events.put(("cleanup_error", error))
 
     def poll_events(self):
+        try:
+            self.handle_events()
+        except Exception:
+            # Each event here ends its task, so a failed handler must not leave the library locked.
+            self.hide_scan_progress()
+            self.set_manga_busy(False)
+            raise
+
+    def handle_events(self):
         done = False
         rescan = False
         touched = None  # Series to rescan after a delete; None rescans the whole library.

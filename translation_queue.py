@@ -1298,6 +1298,15 @@ class TranslationQueue:
             self.phase_jobs.get('prepare', '—'), self.phase_jobs.get('translate', '—'), f"（{step}）" if step else ""))
 
     def poll(self):
+        try:
+            self.process_events()
+        except Exception:
+            # Keep draining: the workers stop and their 'done' event still finishes the run and frees the library.
+            self.stop.set()
+            self.root.after(50, self.poll)
+            raise
+
+    def process_events(self):
         if self.running and self.started_at is not None:
             now = time.monotonic() if self.paused_at is None else self.paused_at
             self.elapsed_label.set(elapsed_text(now - self.started_at))
