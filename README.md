@@ -87,12 +87,12 @@ EXE 已包含本工具依賴，不需額外安裝 Python 或壓縮軟體；Ballo
 
 ## 開發與建置
 
-Windows、Python 3.10；沿用專案固定依賴：
+Windows、Python 3.13；沿用專案固定依賴：
 
 ```powershell
-py -3.10 -m pip install -r requirements.txt pyinstaller==6.22.2
-py -3.10 -B -m unittest discover -s tests -v
-py -3.10 -m PyInstaller --clean --noconfirm "Comic sorting.spec"
+py -3.13 -m pip install -r requirements.txt pyinstaller==6.22.2
+py -3.13 -B -m unittest discover -s tests -v
+py -3.13 -m PyInstaller --clean --noconfirm "Comic sorting.spec"
 ```
 
 輸出：`dist/Comic sorting.exe`。GitHub Actions 對 `main` 與 PR 執行測試及建置，`v*` 標籤觸發 Release。
