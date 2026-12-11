@@ -466,6 +466,11 @@ def _replace_file(source, target):
             time.sleep(0.02 * 2 ** attempt)
 
 
+def _fsync(path):
+    with open(path, "rb+") as file:
+        os.fsync(file.fileno())  # On disk before it replaces the old copy, so a power cut cannot leave it empty.
+
+
 def create_cbz(images, output, progress=None, webp=False):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -482,6 +487,7 @@ def create_cbz(images, output, progress=None, webp=False):
                 if progress:
                     progress(index, len(images))
         validate_cbz(temporary, images, webp)
+        _fsync(temporary)
         _replace_file(temporary, output)
     except Exception:
         temporary.unlink(missing_ok=True)
@@ -511,6 +517,8 @@ def save_json(path, data):
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             json.dump(data, file, ensure_ascii=False, indent=2)
+            file.flush()
+            os.fsync(file.fileno())  # On disk before it replaces the old copy, so a power cut cannot leave it empty.
         _replace_file(temporary, path)
     except Exception:
         temporary.unlink(missing_ok=True)

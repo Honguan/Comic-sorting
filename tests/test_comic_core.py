@@ -163,6 +163,20 @@ class AtomicWriteTests(unittest.TestCase):
                         reader.close()
                     self.assertEqual(list(base.glob("*.tmp")), [])
 
+    def test_json_and_cbz_reach_the_disk_before_replacing_the_old_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            image = base / "1.png"
+            image.write_bytes(b"image")
+            order = []
+            with mock.patch("comic_core.os.fsync", side_effect=lambda fd: order.append("fsync")), \
+                    mock.patch("comic_core.os.replace", side_effect=lambda *a: order.append("replace") or os.rename(*a)):
+                save_json(base / "state.json", {"updated": True})
+                create_cbz([image], base / "chapter.cbz")
+            self.assertEqual(order, ["fsync", "replace", "fsync", "replace"])
+            self.assertEqual(load_json(base / "state.json", {}), {"updated": True})
+            validate_cbz(base / "chapter.cbz", [image])
+
     def test_replace_retries_are_bounded_and_keep_original_on_failure(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
