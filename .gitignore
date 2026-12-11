@@ -8,3 +8,6 @@ comic-sorting.history.sqlite3*
 .token-optimizer/
 
 .claude/handoff/
+
+# Local leftovers of the archived rust-port branch; its tracked files live on that branch.
+rust/
