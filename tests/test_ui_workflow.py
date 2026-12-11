@@ -275,6 +275,15 @@ class WorkflowTests(SharedTkTestCase):
             q.finish_run()
         refresh.assert_called_once_with({first.parent})
         self.assertFalse(q.running)
+        q.running = True
+        self.app.set_manga_busy(True)
+        with mock.patch.object(q, 'render', side_effect=RuntimeError('render failed')), \
+                mock.patch.object(q, 'stop') as stop, self.assertRaises(RuntimeError):
+            stop.is_set.return_value = True
+            q.active_jobs = (Job(first, 'translate', 'cancelled'),)
+            q.finish_run()
+        self.assertFalse(q.running)
+        self.assertFalse(self.app.manga_busy)
 
     def test_horizontal_scrollbars_show_only_when_lists_overflow(self):
         self.root.geometry('1024x780')

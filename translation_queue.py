@@ -1440,20 +1440,23 @@ class TranslationQueue:
     def finish_run(self):
         """Record the outcome, release the library and refresh only the series this run touched."""
         outcome, message = run_outcome([job.status for job in self.active_jobs], self.stop.is_set(), self.failure)
-        if self.history_run is not None:
-            self.history_run['status'] = outcome
-            self.save_history()
-            self.notify_run()
-        if outcome == 'cancelled':
-            # A manual stop interrupts work, it does not fail it: the next start picks these up again.
-            for job in self.active_jobs:
-                if job.status == 'cancelled':
-                    self.reset_status(job)
-            self.render()
-        self.running = False
-        self.pause_requested.clear()
-        self.paused_at = None
-        self.app.set_manga_busy(False)
+        try:
+            if self.history_run is not None:
+                self.history_run['status'] = outcome
+                self.save_history()
+                self.notify_run()
+            if outcome == 'cancelled':
+                # A manual stop interrupts work, it does not fail it: the next start picks these up again.
+                for job in self.active_jobs:
+                    if job.status == 'cancelled':
+                        self.reset_status(job)
+                self.render()
+        finally:
+            # A failed record or notice must not leave the queue running and the library locked.
+            self.running = False
+            self.pause_requested.clear()
+            self.paused_at = None
+            self.app.set_manga_busy(False)
         self.label.set(message)
         self.app.save_settings()
         if self.app.base_path.get():
