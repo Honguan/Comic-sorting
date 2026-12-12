@@ -12,7 +12,7 @@ import uuid
 
 from app_logging import logger, log_path, redact
 
-from comic_core import (chapter_export_verified, clear_work_folders, remove_completed_series, duplicate_stems,
+from comic_core import (chapter_export_verified, clear_work_folders, remove_completed_series, duplicate_stems, broken_images,
                         export_chapter, image_files, load_json, save_json, translation_status, translations_complete)
 from queue_errors import error_info
 from queue_markers import (invalidate_prepared, invalidate_translated, mark_prepared, mark_translated,
@@ -288,6 +288,10 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     if duplicates:
         raise ValueError("來源有同名不同副檔名的圖片，翻譯結果會互相覆蓋；請先移除重複檔：{0}".format(
             "、".join(" / ".join(names) for names in duplicates[:5])))
+    broken = broken_images(sources)
+    if broken:
+        raise ValueError("來源圖片是空檔或網頁，下載可能失敗；請重新下載：{0}".format(
+            "、".join(broken[:5]) + (f" 等 {len(broken)} 張" if len(broken) > 5 else "")))
     if translated(path, sources):
         status, results = translation_status(path)
         if status == "可匯出":

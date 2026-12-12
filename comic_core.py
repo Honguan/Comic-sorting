@@ -76,6 +76,17 @@ def duplicate_stems(images):
     return [names for names in groups.values() if len(names) > 1]
 
 
+def broken_images(images):
+    """Names of empty files and HTML pages saved as images, as failed downloads leave them."""
+    broken = []
+    for path in images:
+        with open(path, "rb") as file:
+            head = file.read(64).lstrip()
+        if not head or head.startswith(b"<"):
+            broken.append(path.name)
+    return broken
+
+
 def image_count(folder):
     folder = Path(folder)
     if not folder.is_dir():
