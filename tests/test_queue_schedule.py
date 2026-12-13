@@ -37,6 +37,17 @@ class ScheduleTests(unittest.TestCase):
         self.s.tick()
         self.q.start.assert_called_once()
 
+    def test_quota_resume_starts_after_countdown_without_dialogs(self):
+        due = self.s.add_resume([self.job], 5)
+        self.assertAlmostEqual((due - datetime.now()).total_seconds(), 5 * 3600, delta=5)
+        self.q.validate.assert_not_called()
+        self.q.confirm_cleanup.assert_not_called()
+        self.s.tick()
+        self.q.start.assert_not_called()
+        self.s.entries[0]['deadline'] = 0
+        self.s.tick()
+        self.q.start.assert_called_once_with(cleanup_confirmed=True, scheduled_jobs=(self.job,))
+
     def test_changed_options_completed_removed_and_invalid_times(self):
         for value in ('nan', 'inf', '0', '-1', '525601'):
             with self.assertRaises(ValueError):

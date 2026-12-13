@@ -60,6 +60,14 @@ class QueueSchedule:
             deadline = time.monotonic() + minutes * 60
         elif due <= datetime.now():
             raise ValueError('請設定未來的日期時間。')
+        self.append(due, deadline, jobs)
+
+    def add_resume(self, jobs, hours):
+        """Countdown restart of a run the quota stopped; its options and cleanup were confirmed at its start."""
+        self.append(datetime.now() + timedelta(hours=hours), time.monotonic() + hours * 3600, jobs)
+        return self.entries[-1]['due']
+
+    def append(self, due, deadline, jobs):
         self.entries.append(dict(due=due, deadline=deadline, jobs=[(job, self.signature(job)) for job in jobs],
                                  options=self.options(), status='等待'))
         self.refresh()

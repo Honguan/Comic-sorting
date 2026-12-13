@@ -285,6 +285,28 @@ class WorkflowTests(SharedTkTestCase):
         self.assertFalse(q.running)
         self.assertFalse(self.app.manga_busy)
 
+    def test_quota_stop_schedules_resume_of_remaining_jobs(self):
+        from datetime import datetime
+        q = self.app.translation_queue
+        first, second = self.chapter('Chapter 1'), self.chapter('Chapter 2')
+        quota_error = 'Codex turn failed: You have hit your usage limit'
+        quota, waiting = Job(first, 'translate', 'failed', quota_error), Job(second, 'translate')
+        done = Job(first.parent / 'Chapter 3', 'translate', 'done')
+        self.addCleanup(q.scheduler.entries.clear)
+        for hours, expected in (('0', 0), ('2.5', 1)):
+            quota.status, quota.error = 'failed', quota_error
+            q.quota_resume_hours.set(hours)
+            q.active_jobs = (quota, waiting, done)
+            q.running = True
+            with mock.patch.object(self.app, 'refresh_series'):
+                q.finish_run()
+            self.assertEqual(len(q.scheduler.entries), expected)
+        entry = q.scheduler.entries[0]
+        self.assertEqual([job for job, _ in entry['jobs']], [quota, waiting])
+        self.assertEqual(quota.status, 'pending')
+        self.assertAlmostEqual((entry['due'] - datetime.now()).total_seconds(), 2.5 * 3600, delta=5)
+        self.assertIn('自動續跑', q.label.get())
+
     def test_horizontal_scrollbars_show_only_when_lists_overflow(self):
         self.root.geometry('1024x780')
         self.root.deiconify()

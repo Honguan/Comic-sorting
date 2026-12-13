@@ -2,6 +2,7 @@
 from collections import Counter
 from pathlib import Path
 from datetime import datetime
+import math
 import sqlite3
 import uuid
 import queue
@@ -96,6 +97,7 @@ class TranslationQueue:
         self.cleanup_result = tk.BooleanVar(value=settings.get("bt_cleanup_result") is True and self.cleanup.get())
         self.remove_series = tk.BooleanVar(value=settings.get("bt_remove_series") is True and self.export.get())
         self.open_after_completion = tk.BooleanVar(value=settings.get("bt_open_after_completion") is True)
+        self.quota_resume_hours = tk.StringVar(value=str(settings.get("bt_quota_resume_hours", 5)))
         self.build_settings_panel(settings)
         self.build_queue_panel()
         self.restore_jobs(settings.get("bt_jobs", []))
@@ -138,6 +140,14 @@ class TranslationQueue:
             self.workflow_menu.add_radiobutton(label=label, value=label, variable=self.workflow,
                                                command=self.workflow_changed)
         self.workflow_choice.configure(menu=self.workflow_menu)
+        resume = ttk.Frame(advanced)
+        resume.pack(fill="x", pady=px(6, 0))
+        ttk.Label(resume, text="額度用完後自動續跑").pack(side="left", padx=px(0, 8))
+        hours = ttk.Spinbox(resume, from_=0, to=168, increment=0.5, textvariable=self.quota_resume_hours, width=6)
+        hours.pack(side="left")
+        hours.bind("<FocusOut>", lambda _event: self.app.save_settings())
+        self.controls.append(hours)
+        ttk.Label(resume, text="小時後（0 為關閉）").pack(side="left", padx=px(4, 0))
         self.notifications = NtfyNotifications(app, settings)
         self.scheduler = QueueSchedule(self)
 
@@ -422,12 +432,21 @@ class TranslationQueue:
         self.controls.append(button)
         return button
 
+    def resume_hours(self):
+        """Hours to wait before resuming a run the quota stopped; 0 turns it off, unreadable input keeps 5."""
+        try:
+            hours = float(self.quota_resume_hours.get())
+        except ValueError:
+            return 5
+        return min(max(hours, 0), 168) if math.isfinite(hours) else 5
+
     def settings(self):
         return dict(bt_path=self.installation.get(), bt_config=self.config.get(),
                     bt_workflow=self.workflow_mode(),
                     bt_python=self.python.get(), bt_export=self.export.get(), bt_cleanup=self.cleanup.get(),
                     bt_cleanup_result=self.cleanup_result.get(), bt_remove_series=self.remove_series.get(),
                     bt_open_after_completion=self.open_after_completion.get(),
+                    bt_quota_resume_hours=self.resume_hours(),
                     bt_jobs=[dict(path=str(job.path), action=job.action, status=job.status, error=job.error)
                              for job in self.jobs], **self.notifications.settings())
 
@@ -1457,6 +1476,17 @@ class TranslationQueue:
             self.pause_requested.clear()
             self.paused_at = None
             self.app.set_manga_busy(False)
+        quota = [job for job in self.active_jobs
+                 if job.status == "failed" and error_info(job.status, job.error)[0] == "LLM_QUOTA"]
+        hours = self.resume_hours()
+        if quota and hours:
+            # The quota failure stays in history; the chapter itself was never wrong, so it runs again.
+            for job in quota:
+                self.reset_status(job)
+            self.render()
+            due = self.scheduler.add_resume([job for job in self.active_jobs if job.status in READY], hours)
+            message = "額度用完，已排程 {0} 自動續跑".format(due.strftime("%m-%d %H:%M"))
+            logger.info("queue_quota_resume_scheduled hours=%s due=%s", hours, due.isoformat(timespec="minutes"))
         self.label.set(message)
         self.app.save_settings()
         if self.app.base_path.get():
