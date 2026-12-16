@@ -482,7 +482,9 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
 
     try:
         for index, job in enumerate(jobs):
-            if before_job is not None and not before_job(index):
+            # before_job returns False to skip a job, or "blocked" when another worker failed its folder.
+            go = True if before_job is None else before_job(index)
+            if not go:
                 if stop.is_set():
                     break
                 emit(("total", index + 1))
@@ -506,7 +508,7 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
                 break
             job_id = f"{run_id}/{index + 1}"
             logger.info("[%s] job_start action=%s path=%s", job_id, action, path)
-            if path in failed_paths or index in blocked_jobs:
+            if path in failed_paths or index in blocked_jobs or go == "blocked":
                 failed_paths.add(path)
                 logger.warning("[%s] job_blocked predecessor_failed", job_id)
                 emit(("status", index, "blocked", "此路徑前置工作失敗，跳過後續動作"))

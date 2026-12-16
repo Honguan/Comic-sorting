@@ -307,6 +307,38 @@ class WorkflowTests(SharedTkTestCase):
         self.assertAlmostEqual((entry['due'] - datetime.now()).total_seconds(), 2.5 * 3600, delta=5)
         self.assertIn('自動續跑', q.label.get())
 
+    def test_quota_stop_with_several_workers_resumes_every_interrupted_chapter(self):
+        q = self.app.translation_queue
+        quota_error = 'Codex turn failed: You have hit your usage limit'
+        jobs = (Job(self.chapter('Chapter 1'), 'translate', 'failed', quota_error),
+                Job(self.chapter('Chapter 2'), 'translate', 'cancelled', '已停止'),
+                Job(self.chapter('Chapter 3'), 'translate', 'cancelled', '已停止'),
+                Job(self.chapter('Chapter 4'), 'translate'))
+        self.addCleanup(q.scheduler.entries.clear)
+        self.addCleanup(q.stop.clear)
+        q.quota_resume_hours.set('1')
+        q.active_jobs = jobs
+        q.running = True
+        q.stop.set()  # The quota failure stopped the other workers.
+        with mock.patch.object(self.app, 'refresh_series'):
+            q.finish_run()
+        self.assertEqual([job.status for job in jobs], ['pending'] * 4)
+        self.assertEqual([job for job, _ in q.scheduler.entries[0]['jobs']], list(jobs))
+
+    def test_translate_worker_setting_defaults_to_one_and_resets_invalid_values(self):
+        q = self.app.translation_queue
+        self.assertEqual(q.settings()['bt_translate_workers'], 1)
+        q.translate_workers.set('3')
+        self.assertTrue(self.app.save_settings())
+        from comic_core import load_json
+        self.assertEqual(load_json(self.settings, {})['bt_translate_workers'], 3)
+        for value in ('0', 'abc', '2.5', '99'):
+            with self.subTest(value=value), self.assertLogs('comic_sorting', 'WARNING') as logs:
+                q.translate_workers.set(value)
+                self.assertEqual(q.settings()['bt_translate_workers'], 1)
+                self.assertEqual(q.translate_workers.get(), '1')
+                self.assertIn('translate_workers_invalid', logs.output[0])
+
     def test_horizontal_scrollbars_show_only_when_lists_overflow(self):
         self.root.geometry('1024x780')
         self.root.deiconify()

@@ -31,6 +31,7 @@ from queue_worker import action_for
 ACTIONS = {"translate": "翻譯", "export": "匯出", "cleanup": "清理"}
 WORKFLOWS = {"parallel": "前處理與翻譯並行", "prepare": "只跑前處理", "translate": "只翻譯已前處理"}
 START_TEXT = {"parallel": "開始執行", "prepare": "開始前處理", "translate": "開始翻譯"}
+MAX_TRANSLATE_WORKERS = 8
 STATUSES = {"pending": "待執行", "running": "執行中", "done": "完成",
             "prepared": "待翻譯", "skipped": "已略過",
             "done_warning": "完成需檢查",
@@ -98,6 +99,8 @@ class TranslationQueue:
         self.remove_series = tk.BooleanVar(value=settings.get("bt_remove_series") is True and self.export.get())
         self.open_after_completion = tk.BooleanVar(value=settings.get("bt_open_after_completion") is True)
         self.quota_resume_hours = tk.StringVar(value=str(settings.get("bt_quota_resume_hours", 5)))
+        self.translate_workers = tk.StringVar(value=str(settings.get("bt_translate_workers", 1)))
+        self.translate_worker_count()  # Log and reset an invalid stored value once.
         self.build_settings_panel(settings)
         self.build_queue_panel()
         self.restore_jobs(settings.get("bt_jobs", []))
@@ -148,6 +151,18 @@ class TranslationQueue:
         hours.bind("<FocusOut>", lambda _event: self.app.save_settings())
         self.controls.append(hours)
         ttk.Label(resume, text="小時後（0 為關閉）").pack(side="left", padx=px(4, 0))
+        workers = ttk.Frame(advanced)
+        workers.pack(fill="x", pady=px(6, 0))
+        ttk.Label(workers, text="翻譯同時處理章節數").pack(side="left", padx=px(0, 8))
+        count = ttk.Spinbox(workers, from_=1, to=MAX_TRANSLATE_WORKERS, increment=1,
+                            textvariable=self.translate_workers, width=4)
+        count.pack(side="left")
+        count.bind("<FocusOut>", lambda _event: self.app.save_settings())
+        self.controls.append(count)
+        ttk.Label(advanced, wraplength=px(360), justify="left",
+                  text="用於「前處理與翻譯並行」與「只翻譯已前處理」；每章各開一個 BallonsTranslator。"
+                       "多開會讓額度用得更快；各程式間隔數秒啟動，仍可能同時更新 Codex 登入而需要重新登入。"
+                  ).pack(fill="x", pady=px(2, 0))
         self.notifications = NtfyNotifications(app, settings)
         self.scheduler = QueueSchedule(self)
 
@@ -440,9 +455,22 @@ class TranslationQueue:
             return 5
         return min(max(hours, 0), 168) if math.isfinite(hours) else 5
 
+    def translate_worker_count(self):
+        """Chapters translated at once; an invalid value falls back to 1 with a warning."""
+        text = self.translate_workers.get()
+        try:
+            count = int(str(text).strip())
+        except ValueError:
+            count = 0
+        if 1 <= count <= MAX_TRANSLATE_WORKERS:
+            return count
+        logger.warning("translate_workers_invalid value=%r reset=1", text)
+        self.translate_workers.set("1")
+        return 1
+
     def settings(self):
         return dict(bt_path=self.installation.get(), bt_config=self.config.get(),
-                    bt_workflow=self.workflow_mode(),
+                    bt_workflow=self.workflow_mode(), bt_translate_workers=self.translate_worker_count(),
                     bt_python=self.python.get(), bt_export=self.export.get(), bt_cleanup=self.cleanup.get(),
                     bt_cleanup_result=self.cleanup_result.get(), bt_remove_series=self.remove_series.get(),
                     bt_open_after_completion=self.open_after_completion.get(),

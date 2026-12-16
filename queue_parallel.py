@@ -6,19 +6,28 @@ import time
 from queue_phases import run_phased_jobs
 from queue_worker import run_jobs
 
+# BT's Codex token refresh has no cross-process lock; spacing out chapter starts makes
+# concurrent refreshes (refresh_token_reused) less likely.
+STAGGER_SECONDS = 5
+FAILED = ("failed", "cancelled", "blocked")
+
 
 def run_queue(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint=None, blocked_jobs=()):
     """Queue entry point: pick the workflow; the layers below never call back up."""
     workflow = settings.get("bt_workflow", "normal")
-    if workflow == "parallel":
-        return run_parallel_jobs(jobs, settings, output, skip, stop, emit,
-                                 pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
+    if workflow == "parallel" or (workflow == "translate" and settings.get("bt_translate_workers", 1) > 1):
+        return run_parallel_jobs(jobs, settings, output, skip, stop, emit, pause=pause, checkpoint=checkpoint,
+                                 blocked_jobs=blocked_jobs, prepare=workflow == "parallel")
     runner = run_jobs if workflow == "normal" else run_phased_jobs  # Unknown names fail there.
     return runner(jobs, settings, output, skip, stop, emit, pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
 
 
 def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
-                      checkpoint=None, blocked_jobs=()):
+                      checkpoint=None, blocked_jobs=(), prepare=True):
+    """One prepare worker (when prepare) and N translate workers, each with its own BT process.
+
+    Translate workers walk the queue in order and claim one job at a time, so a job runs once."""
+    workers = settings.get("bt_translate_workers", 1)
     started = datetime.now().astimezone().isoformat(timespec='seconds')
     clock = time.monotonic()
     lock = threading.RLock()
@@ -26,19 +35,27 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
     consumed = [threading.Event() for _ in jobs]
     states = {}
     previous, paths = {}, {}
+    earlier, last = {}, {}  # Previous job of any action on the same folder.
     for index, job in enumerate(jobs):
-        if job.action == 'translate':
-            path = job.path.resolve()
+        path = job.path.resolve()
+        earlier[index] = last.get(path)
+        last[path] = index
+        if job.action == 'translate' and prepare:
             previous[index] = paths.get(path)
             paths[path] = index
         else:
             # Export and cleanup skip preprocessing: the translate worker runs them in queue order.
             states[index] = 'prepared'
             ready[index].set()
-    active = {'prepare': False, 'translate': False}
-    totals = {'prepare': 0, 'translate': 0}
+    keys = ([('prepare', 0)] if prepare else []) + [('translate', slot) for slot in range(workers)]
+    active = dict.fromkeys(keys, False)
+    totals = dict.fromkeys(keys, 0)
     timings = {}
-    running = {}  # phase -> index of the job it is processing, so a crash can fail that job.
+    running = {}  # worker -> index of the job it is processing, so a crash can fail that job.
+    owner = {}  # translate job index -> worker that claimed it
+    outcomes = {}  # translate job index -> its terminal status in the translate phase
+    translators_left = workers
+    next_start = 0
     paused_at = None
     paused_seconds = 0
 
@@ -54,26 +71,45 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             paused_at = None
             emit(('resumed', duration))
 
-    def worker(phase):
+    def worker(phase, slot):
+        nonlocal translators_left
+        key = (phase, slot)
         terminals = set()  # Finished jobs not yet checkpointed; the translate phase may overlap two.
 
         def before(index):
+            nonlocal next_start
             with lock:
-                active[phase] = False
+                active[key] = False
                 update_pause()
             dependency = ready[index] if phase == 'translate' else (
                 consumed[previous[index]] if previous[index] is not None else None)
             while not stop.is_set():
                 with lock:
                     update_pause()
-                    if (pause is None or not pause.is_set()) and (dependency is None or dependency.is_set()):
+                    prior = earlier[index] if phase == 'translate' else None
+                    # A job on the same folder that another worker owns must finish first.
+                    other = prior is not None and owner.get(prior) not in (None, key)
+                    if ((pause is None or not pause.is_set()) and (dependency is None or dependency.is_set())
+                            and not (other and not consumed[prior].is_set())):
+                        if phase == 'translate' and index in owner:
+                            return False  # Another worker took it.
                         if phase == 'translate' and states.get(index) != 'prepared':
                             consumed[index].set()
                             return False
-                        active[phase] = True
-                        return True
+                        active[key] = True
+                        if phase == 'prepare':
+                            return True
+                        owner[index] = key
+                        delay = 0
+                        if workers > 1 and jobs[index].action == 'translate':
+                            now = time.monotonic()
+                            delay, next_start = next_start - now, max(now, next_start) + STAGGER_SECONDS
+                        result = 'blocked' if other and outcomes.get(prior) in FAILED else True
+                        break
                 stop.wait(.05)
-            return False
+            else:
+                return False
+            return not (delay > 0 and stop.wait(delay)) and result
 
         def persist():
             if checkpoint is not None and not checkpoint():
@@ -84,7 +120,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     for index in terminals:
                         (ready if phase == 'prepare' else consumed)[index].set()
                     terminals.clear()
-                    active[phase] = False
+                    active[key] = False
                 update_pause()
             return not stop.is_set()
 
@@ -95,17 +131,23 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     return
                 if kind == 'status':
                     index, status = event[1:3]
+                    if phase == 'translate' and workers > 1 and owner.get(index) != key:
+                        return  # A crashed worker must not fail jobs another worker runs.
                     if phase == 'prepare':
                         states[index] = status
                     if status == 'running':
-                        running[phase] = index
+                        running[key] = index
                     else:
+                        if phase == 'translate':
+                            outcomes[index] = status
                         terminals.add(index)
-                        if running.get(phase) == index:
-                            del running[phase]
+                        if running.get(key) == index:
+                            del running[key]
                 if kind == 'total':
-                    totals[phase] = event[1]
-                    emit(('total', sum(totals.values()) / 2))
+                    totals[key] = event[1]
+                    # A job counts once every translate worker has passed it.
+                    translated = min(totals[('translate', s)] for s in range(workers))
+                    emit(('total', (totals.get(('prepare', 0), 0) + translated) / (2 if prepare else 1)))
                     return
                 if kind == 'job_time':
                     old = timings.get(event[1])
@@ -126,7 +168,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             message = '{0}流程異常中止：{1}: {2}'.format(
                 '前處理' if phase == 'prepare' else '翻譯', type(error).__name__, error)
             with lock:
-                index = running.pop(phase, None)
+                index = running.pop(key, None)
                 if index is not None and phase == 'prepare':
                     states[index] = 'failed'
             if index is not None:
@@ -134,18 +176,19 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             emit(('phase_failed', phase, message))
         finally:
             with lock:
-                active[phase] = False
+                active[key] = False
                 # Release consumers when a phase aborts before reaching later jobs.
                 if phase == 'prepare':
                     for signal in ready:
                         signal.set()
                 else:
-                    for signal in consumed:
-                        signal.set()
+                    translators_left -= 1
+                    if not translators_left or stop.is_set():
+                        for signal in consumed:
+                            signal.set()
                 update_pause()
 
-    threads = [threading.Thread(target=worker, args=(phase,), daemon=True)
-               for phase in ('prepare', 'translate')]
+    threads = [threading.Thread(target=worker, args=key, daemon=True) for key in keys]
     try:
         for thread in threads:
             thread.start()
