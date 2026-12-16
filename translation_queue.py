@@ -1,10 +1,11 @@
 """Queue controls; background work lives in queue_worker and filesystem work in comic_core."""
 from collections import Counter
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 import math
 import sqlite3
 import uuid
+import webbrowser
 import queue
 import threading
 import time
@@ -16,7 +17,7 @@ from ui_interactions import bind_search_shortcuts, bind_table_shortcuts, copy_ma
 
 from queue_worker import BT_STAGES, Job, translator_command
 from queue_parallel import run_queue
-from app_logging import logger, log_path
+from app_logging import logger, log_path, redact
 from ui_theme import SEARCH_DELAY, TreeTooltip, autohide, px, restart_after
 from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count, load_json, save_json
 from queue_history import HistoryWindow, elapsed_text, save_run
@@ -26,6 +27,7 @@ from queue_start_dialog import QueueStartDialog
 from queue_schedule import QueueSchedule
 from queue_markers import READY, MARKER, prepared, invalidate_translated
 from queue_worker import action_for
+import codex_accounts
 
 
 ACTIONS = {"translate": "翻譯", "export": "匯出", "cleanup": "清理"}
@@ -101,6 +103,16 @@ class TranslationQueue:
         self.quota_resume_hours = tk.StringVar(value=str(settings.get("bt_quota_resume_hours", 5)))
         self.translate_workers = tk.StringVar(value=str(settings.get("bt_translate_workers", 1)))
         self.translate_worker_count()  # Log and reset an invalid stored value once.
+        self.accounts = {"": "BT 設定檔中的帳號"}  # account folder -> label; "" is the BT config's own folder
+        for item in settings.get("bt_accounts", []):
+            if isinstance(item, dict) and isinstance(item.get("dir"), str) and item["dir"]:
+                self.accounts[item["dir"]] = str(item.get("name") or Path(item["dir"]).name)
+        active = settings.get("bt_active_account", "")
+        self.active_account = self.run_account = active if active in self.accounts else ""
+        limits = settings.get("bt_account_limits")
+        self.account_limits = {key: value for key, value in limits.items()
+                               if key in self.accounts and isinstance(value, str)} if isinstance(limits, dict) else {}
+        self.account_busy = False
         self.build_settings_panel(settings)
         self.build_queue_panel()
         self.restore_jobs(settings.get("bt_jobs", []))
@@ -163,8 +175,130 @@ class TranslationQueue:
                   text="用於「前處理與翻譯並行」與「只翻譯已前處理」；每章各開一個 BallonsTranslator。"
                        "多開會讓額度用得更快；各程式間隔數秒啟動，仍可能同時更新 Codex 登入而需要重新登入。"
                   ).pack(fill="x", pady=px(2, 0))
+        self.build_accounts_panel()
         self.notifications = NtfyNotifications(app, settings)
         self.scheduler = QueueSchedule(self)
+
+    def build_accounts_panel(self):
+        # A tab of its own: the settings tab has no room left and does not scroll.
+        tab = self.accounts_tab = ttk.Frame(self.app.work_tabs)
+        self.app.work_tabs.add(tab, text="Codex 帳號")
+        box = ttk.LabelFrame(tab, text="Codex 帳號", padding=px(8))
+        box.pack(fill="x", padx=px(8), pady=px(8))
+        ttk.Label(box, wraplength=px(560), justify="left", style="Muted.TLabel",
+                  text="額度用完時，自動換下一個可用帳號並立即續跑；用完的帳號等「額度用完後自動續跑」"
+                       "的時數（設 0 時為 5 小時）後才再使用。").pack(fill="x")
+        self.account_tree = ttk.Treeview(box, columns=("status",), height=6, selectmode="browse")
+        self.account_tree.heading("#0", text="帳號")
+        self.account_tree.heading("status", text="狀態")
+        self.account_tree.column("status", width=px(240), stretch=False)
+        self.account_tree.pack(fill="x", pady=px(4))
+        row = ttk.Frame(box)
+        row.pack(fill="x")
+        self.account_buttons = (self.button(row, "新增帳號（登入）", self.add_account),
+                                self.button(row, "設為使用中", self.use_account),
+                                self.button(row, "移除", self.remove_account))
+        self.account_message = tk.StringVar()
+        ttk.Label(box, textvariable=self.account_message, wraplength=px(560), justify="left").pack(fill="x", pady=px(4, 0))
+        self.render_accounts()
+
+    def render_accounts(self):
+        now = datetime.now()
+        self.account_tree.delete(*self.account_tree.get_children())
+        for folder, name in self.accounts.items():
+            status = ["使用中"] if folder == self.active_account else []
+            if not codex_accounts.available(self.account_limits, folder, now):
+                until = datetime.fromisoformat(self.account_limits[folder])
+                status.append("額度用完，{0} 後可用".format(until.strftime("%m-%d %H:%M")))
+            self.account_tree.insert("", "end", iid="account:" + folder, text=name,
+                                     values=("｜".join(status) or "可用",))
+
+    def selected_account(self):
+        selection = self.account_tree.selection()
+        return selection[0][len("account:"):] if selection else None
+
+    def account_task(self, work, done, message):
+        """Run a BT account helper off the UI thread; `done` gets the result or the error."""
+        self.account_busy = True
+        self.account_message.set(message)
+        self.update_controls()
+        result = []
+
+        def run():
+            try:
+                result.append((work(), None))
+            except Exception as error:
+                logger.exception("codex_account_task_failed")
+                result.append((None, error))
+
+        def poll():
+            if not result:
+                self.root.after(200, poll)
+                return
+            self.account_busy = False
+            done(*result[0])
+            self.render_accounts()
+            self.update_controls()
+            self.app.save_settings()
+
+        threading.Thread(target=run, daemon=True).start()
+        self.root.after(200, poll)
+
+    def add_account(self):
+        if self.account_busy or not self.app.save_settings():
+            return
+        installation, python, config = self.installation.get(), self.python.get(), self.config.get()
+        folder = codex_accounts.new_folder(config)
+        known = set(list(self.accounts.values())[1:])
+
+        def work():
+            label = codex_accounts.run(installation, python, "login", folder, webbrowser.open)
+            if label in known:
+                codex_accounts.remove(installation, python, folder)
+                raise ValueError("此帳號已在清單中：" + label)
+            return label
+
+        def done(label, error):
+            if error is not None:
+                import shutil
+                shutil.rmtree(folder, ignore_errors=True)
+                self.account_message.set("登入失敗：" + redact(str(error)))
+                return
+            self.accounts[str(folder)] = label or folder.name
+            self.account_message.set("已新增：" + self.accounts[str(folder)])
+
+        self.account_task(work, done, "請在開啟的瀏覽器完成 ChatGPT 登入（3 分鐘內）…")
+
+    def use_account(self):
+        folder = self.selected_account()
+        if folder is None:
+            self.account_message.set("請先選擇帳號")
+            return
+        self.active_account = folder
+        self.account_message.set("使用中：" + self.accounts[folder])
+        self.render_accounts()
+        self.app.save_settings()
+
+    def remove_account(self):
+        folder = self.selected_account()
+        if not folder:
+            self.account_message.set("請選擇要移除的帳號；BT 設定檔中的帳號請在 BT 原生介面登出" if folder == "" else "請先選擇帳號")
+            return
+        if not messagebox.askyesno("移除帳號", "登出並移除「{0}」？".format(self.accounts[folder]), parent=self.root):
+            return
+        installation, python = self.installation.get(), self.python.get()
+
+        def done(_result, error):
+            if error is not None and Path(folder).exists():
+                self.account_message.set("移除失敗：" + redact(str(error)))
+                return
+            del self.accounts[folder]
+            self.account_limits.pop(folder, None)
+            if self.active_account == folder:
+                self.active_account = ""
+            self.account_message.set("已移除")
+
+        self.account_task(lambda: codex_accounts.remove(installation, python, folder), done, "正在登出…")
 
     def build_queue_panel(self):
         app = self.app
@@ -348,6 +482,8 @@ class TranslationQueue:
 
     def build_stage_progress(self, progress_grid):
         progress_grid.columnconfigure(2, weight=1)
+        self.progress_grid = progress_grid
+        self.worker_rows = []
         self.bt_bars = {}
         self.bt_labels = {}
         self.bt_progress = {}
@@ -368,6 +504,54 @@ class TranslationQueue:
             self.time_labels[name] = tk.StringVar(value="累計 —")
             ttk.Label(progress_grid, textvariable=self.time_labels[name], style="Muted.TLabel").grid(
                 row=row, column=3, sticky="e", padx=px(8, 0))
+
+    def show_worker_rows(self, count):
+        """A progress row per BallonsTranslator when several chapters translate at once."""
+        for row in self.worker_rows:
+            for widget in row["widgets"]:
+                widget.destroy()
+        self.worker_rows = []
+        for slot in range(count if count > 1 else 0):
+            text = tk.StringVar(value="待命")
+            label = ttk.Label(self.progress_grid, text=f"　#{slot + 1}")
+            bar = ttk.Progressbar(self.progress_grid, length=px(60))
+            detail = ttk.Label(self.progress_grid, textvariable=text, width=1, style="Muted.TLabel")
+            row = len(BT_STAGES) + slot
+            label.grid(row=row, column=0, sticky="w", padx=px(0, 8))
+            bar.grid(row=row, column=1, sticky="ew", pady=px(2), padx=px(0, 8))
+            detail.grid(row=row, column=2, columnspan=2, sticky="ew")
+            self.worker_rows.append(dict(widgets=(label, bar, detail), bar=bar, text=text, index=None, busy=False))
+        self.show_bt_progress("Translation")
+
+    def update_worker(self, slot, event):
+        row = self.worker_rows[slot]
+        if event[0] == "status":
+            index, status = event[1:3]
+            if status == "running":
+                row.update(index=index, busy=True)
+                row["bar"].configure(value=0)
+            elif row["index"] != index:
+                return  # The previous chapter's export finished after this worker moved on.
+            else:
+                row["busy"] = False
+            job = self.active_jobs[index]
+            state = (("翻譯中" if job.action == "translate" else ACTIONS[job.action] + "中")
+                     if row["busy"] else STATUSES[status])
+            row["text"].set(f"{job.path.name}｜{state}")
+            self.phase_jobs["translate"] = "、".join(self.active_jobs[r["index"]].path.name
+                                                     for r in self.worker_rows if r["busy"]) or "—"
+            self.show_phase_label()
+            self.show_bt_progress("Translation")
+        elif event[0] == "bt_reset":
+            row["bar"].configure(value=0)
+        elif event[0] == "bt_progress" and row["index"] is not None:
+            _, _, percent, current, total, eta = event
+            row["bar"].configure(value=percent)
+            if eta and all(part.isdigit() for part in eta.split(':')):
+                eta = elapsed_text(sum(int(part) * 60 ** power for power, part in enumerate(reversed(eta.split(':')))))
+            pages = f"{current:,}/{total:,} 頁" if current is not None and total else f"{percent}%"
+            row["text"].set("｜".join(filter(None, (self.active_jobs[row["index"]].path.name, pages,
+                                                    eta and "剩餘 " + eta))))
 
     def toggle_zoom(self):
         self.app.pane_zoom.toggle()
@@ -475,6 +659,8 @@ class TranslationQueue:
                     bt_cleanup_result=self.cleanup_result.get(), bt_remove_series=self.remove_series.get(),
                     bt_open_after_completion=self.open_after_completion.get(),
                     bt_quota_resume_hours=self.resume_hours(),
+                    bt_accounts=[dict(dir=folder, name=name) for folder, name in self.accounts.items() if folder],
+                    bt_active_account=self.active_account, bt_account_limits=dict(self.account_limits),
                     bt_jobs=[dict(path=str(job.path), action=job.action, status=job.status, error=job.error)
                              for job in self.jobs], **self.notifications.settings())
 
@@ -582,6 +768,10 @@ class TranslationQueue:
                 # tqdm reports whole seconds; zero elapsed is an upper bound, not zero processing time.
                 average = '<1.00' if seconds == 0 else '<0.01' if seconds / current < .01 else f'{seconds / current:.2f}'
                 text += "｜{0} 秒／頁".format(average)
+        if name == "Translation" and self.worker_rows:
+            self.bt_bars[name].configure(value=0)
+            text = "{0}/{1} 個 BallonsTranslator 翻譯中，各章進度見下方".format(
+                sum(row["busy"] for row in self.worker_rows), len(self.worker_rows))
         self.bt_labels[name].set(text)
 
     def fit_columns(self, event):
@@ -673,6 +863,8 @@ class TranslationQueue:
         busy = self.running or self.app.manga_busy
         for control in self.controls:
             control.configure(state="disabled" if busy else "normal")
+        for button in self.account_buttons if self.account_busy else ():
+            button.configure(state="disabled")
         self.sync_steps(busy)
         self.app.sync_library_controls(busy)
         resumable = self.running and self.pause_requested.is_set() and not self.stop.is_set()
@@ -1289,8 +1481,12 @@ class TranslationQueue:
                 previous_failures.add(job.path)
             elif id(job) in indices and job.path in previous_failures:
                 blocked_jobs.add(indices[id(job)])
+        self.run_account = self.active_account = codex_accounts.pick(
+            list(self.accounts), self.active_account, self.account_limits, datetime.now())
+        self.render_accounts()
+        self.show_worker_rows(self.translate_worker_count() if self.workflow_mode() in ("parallel", "translate") else 1)
         options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get(),
-                        gcs_upload=self.app.gcs_upload.queue_config()),
+                        gcs_upload=self.app.gcs_upload.queue_config(), bt_account_dir=self.run_account),
                    self.app.komga_path.get(), True)
         threading.Thread(target=run_queue, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()
@@ -1365,12 +1561,17 @@ class TranslationQueue:
                 break
             phase = None
             names = tuple(BT_STAGES)
+            slot = None
             if event[0] == "phase_event":
-                _, phase, event = event
+                _, phase, event, *tag = event
+                slot = tag[0] if tag and tag[0] < len(self.worker_rows) else None
                 names = tuple(name for name in BT_STAGES if (name == "Translation") == (phase == "translate"))
                 if event[0] in ("bt_progress",) and event[1] not in names:
                     continue
                 if event[0] == "stage_time" and event[2] not in names:
+                    continue
+                if slot is not None and event[0] in ("bt_reset", "bt_progress"):
+                    self.update_worker(slot, event)
                     continue
             if event[0] == "checkpoint":
                 try:
@@ -1384,6 +1585,8 @@ class TranslationQueue:
                     event[1].set()
             elif event[0] == "status":
                 self.apply_status(event[1], event[2], event[3], phase, names)
+                if slot is not None:
+                    self.update_worker(slot, event)
                 changed = summary_changed = controls_changed = True
             elif event[0] == "phase_failed":
                 self.failure = event[2]
@@ -1507,14 +1710,26 @@ class TranslationQueue:
         quota = [job for job in self.active_jobs
                  if job.status == "failed" and error_info(job.status, job.error)[0] == "LLM_QUOTA"]
         hours = self.resume_hours()
-        if quota and hours:
+        switched = False
+        if quota:
+            # This account waits; the next usable one, if any, continues right away.
+            until = datetime.now() + timedelta(hours=hours or 5)
+            self.account_limits[self.run_account] = until.isoformat(timespec="minutes")
+            self.active_account = codex_accounts.pick(list(self.accounts), self.run_account,
+                                                      self.account_limits, datetime.now())
+            switched = self.active_account != self.run_account
+            self.render_accounts()
+        if quota and (hours or switched):
             # The quota failure stays in history; the chapter itself was never wrong, so it runs again.
             for job in quota:
                 self.reset_status(job)
             self.render()
-            due = self.scheduler.add_resume([job for job in self.active_jobs if job.status in READY], hours)
-            message = "額度用完，已排程 {0} 自動續跑".format(due.strftime("%m-%d %H:%M"))
-            logger.info("queue_quota_resume_scheduled hours=%s due=%s", hours, due.isoformat(timespec="minutes"))
+            due = self.scheduler.add_resume([job for job in self.active_jobs if job.status in READY],
+                                            0 if switched else hours)
+            message = ("額度用完，已換成「{0}」並立即續跑".format(self.accounts[self.active_account]) if switched
+                       else "額度用完，已排程 {0} 自動續跑".format(due.strftime("%m-%d %H:%M")))
+            logger.info("queue_quota_resume_scheduled hours=%s switched=%s due=%s", hours, switched,
+                        due.isoformat(timespec="minutes"))
         self.label.set(message)
         self.app.save_settings()
         if self.app.base_path.get():

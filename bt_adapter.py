@@ -4,6 +4,9 @@ Public interface used: `python -m ballontranslator --config <file> --headless --
 the headless prompt that reads the next folder from stdin ("exit" quits), the
 `finished translating all dirs` log line, tqdm progress lines, the four `module.enable_*`
 config flags, and the mask/inpainted/result folders it writes. Check this file after a BT update.
+
+Not public: `ACCOUNT_SCRIPT` drives BT's own Codex account class (sign-in/out; credentials in
+`<config dir>/codex/http-auth.json`), so each Comic sorting account is a config directory of its own.
 """
 import hashlib
 import os
@@ -25,22 +28,50 @@ def python_path(installation, python=""):
     return (Path(python) if python else next((path for path in runtimes if path.is_file()), runtimes[0])).resolve()
 
 
-def command(installation, config, python="", chapter=None):
-    """The BT command line, its working directory and environment; headless when a chapter is given."""
+def runtime(installation, python=""):
+    """BT's root, Python and the environment it runs with."""
     root = Path(installation).resolve()
     executable = python_path(installation, python)
     if not (root / "ballontranslator" / "__main__.py").is_file() or not executable.is_file():
         raise ValueError("請設定有效的 BallonsTranslator 安裝目錄及其 Python 執行檔")
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join((str(executable.parent), str(executable.parent / "Scripts"), env.get("PATH", "")))
+    env["PYTHONIOENCODING"] = "utf-8"
+    return root, executable, env
+
+
+def command(installation, config, python="", chapter=None):
+    """The BT command line, its working directory and environment; headless when a chapter is given."""
+    root, executable, env = runtime(installation, python)
     config = Path(config).resolve()
     if not config.is_file():
         raise ValueError("請選擇既有 BallonsTranslator config JSON")
     line = [str(executable), "-u", "-m", "ballontranslator", "--config", str(config)]
     if chapter is not None:
         line += ["--headless", "--exec_dirs", folder(chapter)]
-    env = os.environ.copy()
-    env["PATH"] = os.pathsep.join((str(executable.parent), str(executable.parent / "Scripts"), env.get("PATH", "")))
-    env["PYTHONIOENCODING"] = "utf-8"
     return line, root, env
+
+
+# Prints "URL <sign-in page>" and then "ACCOUNT <json label>"; BT itself times the sign-in out.
+ACCOUNT_SCRIPT = r"""
+import json, sys, threading
+from ballontranslator.utils import shared
+shared.CONFIG_PATH = sys.argv[2]
+from ballontranslator.modules.codex import CodexAccount
+account = CodexAccount()
+if sys.argv[1] == "login":
+    account.login(threading.Event(), lambda url: print("URL " + url, flush=True))
+    print("ACCOUNT " + json.dumps(account.cached_account_label or ""), flush=True)
+else:
+    account.logout(threading.Event())
+"""
+
+
+def account_command(installation, python, action, directory):
+    """BT's Codex sign-in ("login") or sign-out ("logout") for the account kept in `directory`."""
+    root, executable, env = runtime(installation, python)
+    config = Path(directory).resolve() / "config.json"  # Only its folder matters to BT here.
+    return [str(executable), "-u", "-c", ACCOUNT_SCRIPT, action, str(config)], root, env
 
 
 def folder(chapter):

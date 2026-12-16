@@ -74,6 +74,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
     def worker(phase, slot):
         nonlocal translators_left
         key = (phase, slot)
+        tag = (slot,) if phase == 'translate' and workers > 1 else ()  # Which progress row the UI updates.
         terminals = set()  # Finished jobs not yet checkpointed; the translate phase may overlap two.
 
         def before(index):
@@ -154,7 +155,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     if old:
                         event = (kind, event[1], min(old[2], event[2]), event[3], old[4] + event[4])
                     timings[event[1]] = event
-                emit(('phase_event', phase, event))
+                emit(('phase_event', phase, event, *tag))
 
         try:
             run_phased_jobs(jobs, dict(settings, bt_workflow=phase), output, skip, stop,
@@ -172,7 +173,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                 if index is not None and phase == 'prepare':
                     states[index] = 'failed'
             if index is not None:
-                emit(('phase_event', phase, ('status', index, 'failed', message)))
+                emit(('phase_event', phase, ('status', index, 'failed', message), *tag))
             emit(('phase_failed', phase, message))
         finally:
             with lock:

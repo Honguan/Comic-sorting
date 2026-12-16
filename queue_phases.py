@@ -34,8 +34,9 @@ def run_phased_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, che
             indices = [i for i, job in enumerate(jobs) if i not in failed
                        and (job.action == "translate" or phase == "translate")]
             if indices:
-                config_path = bt_adapter.phase_config(settings["bt_config"], phase,
-                                                      Path(settings["bt_config"]).resolve().parent)
+                # The Codex account in use is the folder of the config BT runs with.
+                config_path = bt_adapter.phase_config(settings["bt_config"], phase, Path(
+                    settings.get("bt_account_dir") or Path(settings["bt_config"]).resolve().parent))
                 cleanup.callback(config_path.unlink, missing_ok=True)
                 cleanup.callback(Path(str(config_path) + '.tmp').unlink, missing_ok=True)
                 options = dict(settings, bt_workflow="normal", bt_phase=phase, bt_config=str(config_path))

@@ -325,6 +325,57 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual([job.status for job in jobs], ['pending'] * 4)
         self.assertEqual([job for job, _ in q.scheduler.entries[0]['jobs']], list(jobs))
 
+    def test_quota_switches_to_the_next_account_and_resumes_at_once(self):
+        from datetime import datetime
+        q = self.app.translation_queue
+        self.addCleanup(q.scheduler.entries.clear)
+        q.accounts.update({'A': 'a@example.com', 'B': 'b@example.com'})
+        self.addCleanup(lambda: [q.accounts.pop(key, None) for key in ('A', 'B')])
+        self.addCleanup(q.account_limits.clear)
+        quota_error = 'Codex turn failed: You have hit your usage limit'
+        jobs = (Job(self.chapter('Chapter 1'), 'translate'), Job(self.chapter('Chapter 2'), 'translate'))
+        for run_account, expected, delay in (('A', 'B', 0), ('B', '', 0), ('', '', 2)):
+            with self.subTest(run_account=run_account):
+                q.scheduler.entries.clear()
+                jobs[0].status, jobs[0].error = 'failed', quota_error
+                q.quota_resume_hours.set('2')
+                q.active_jobs, q.running, q.run_account = jobs, True, run_account
+                with mock.patch.object(self.app, 'refresh_series'):
+                    q.finish_run()
+                # The last run used the default account after A and B were both used up.
+                self.assertEqual(q.active_account, expected)
+                self.assertIn(run_account, q.account_limits)
+                entry = q.scheduler.entries[0]
+                self.assertAlmostEqual((entry['due'] - datetime.now()).total_seconds(), delay * 3600, delta=5)
+                self.assertEqual([job for job, _ in entry['jobs']], list(jobs))
+        self.assertIn('自動續跑', q.label.get())
+        self.assertTrue(self.app.save_settings())
+        from comic_core import load_json
+        saved = load_json(self.settings, {})
+        self.assertEqual(saved['bt_accounts'], [dict(dir='A', name='a@example.com'), dict(dir='B', name='b@example.com')])
+        self.assertEqual(set(saved['bt_account_limits']), {'', 'A', 'B'})
+        q.render_accounts()
+        self.assertIn('額度用完', q.account_tree.set('account:A', 'status'))
+
+    def test_worker_rows_show_each_translating_chapter(self):
+        q = self.app.translation_queue
+        q.active_jobs = (Job(self.chapter('Chapter 1'), 'translate'), Job(self.chapter('Chapter 2'), 'translate'))
+        q.show_worker_rows(2)
+        for event in (('phase_event', 'translate', ('status', 0, 'running', ''), 0),
+                      ('phase_event', 'translate', ('status', 1, 'running', ''), 1),
+                      ('phase_event', 'translate', ('bt_progress', 'Translation', 40, 4, 10, '00:30'), 0),
+                      ('phase_event', 'translate', ('status', 1, 'done', ''), 1)):
+            q.events.put(event)
+        with mock.patch.object(self.root, 'after'):
+            q.process_events()
+        texts = [row['text'].get() for row in q.worker_rows]
+        self.assertEqual(texts[0].split('｜')[:2], ['Chapter 1', '4/10 頁'])
+        self.assertEqual(texts[1], 'Chapter 2｜完成')
+        self.assertEqual(q.worker_rows[0]['bar']['value'], 40)
+        self.assertIn('1/2 個', q.bt_labels['Translation'].get())
+        q.show_worker_rows(1)
+        self.assertEqual(q.worker_rows, [])
+
     def test_translate_worker_setting_defaults_to_one_and_resets_invalid_values(self):
         q = self.app.translation_queue
         self.assertEqual(q.settings()['bt_translate_workers'], 1)
@@ -2386,7 +2437,13 @@ class WorkflowTests(SharedTkTestCase):
         footer = self.app.translation_queue.history_button
         self.assertTrue(footer.winfo_ismapped())
         self.assertLessEqual(footer.winfo_rooty() - self.root.winfo_rooty() + footer.winfo_reqheight(), 780)
-        self.assertEqual(len(self.app.work_tabs.tabs()), 3)
+        self.assertEqual(len(self.app.work_tabs.tabs()), 4)
+        q = self.app.translation_queue
+        self.app.work_tabs.select(q.accounts_tab)
+        self.root.update()
+        remove = q.account_buttons[-1]
+        self.assertTrue(remove.winfo_ismapped())
+        self.assertLessEqual(remove.winfo_rooty() - self.root.winfo_rooty() + remove.winfo_height(), 780)
         n = self.app.translation_queue.notifications
         self.app.work_tabs.select(n.tab)
         self.root.update()

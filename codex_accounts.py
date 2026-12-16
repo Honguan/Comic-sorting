@@ -1,0 +1,66 @@
+"""Codex accounts for BallonsTranslator: one config folder per account, switched when the quota runs out.
+
+The default account ("") is the folder of the BT config itself; added accounts live in
+`<config folder>/comic-sorting-accounts/<id>`. BT keeps and refreshes each account's credentials there.
+"""
+from collections import deque
+from datetime import datetime
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import uuid
+
+import bt_adapter
+from app_logging import logger, redact
+
+FOLDER = "comic-sorting-accounts"
+
+
+def new_folder(config):
+    return Path(config).resolve().parent / FOLDER / uuid.uuid4().hex[:8]
+
+
+def run(installation, python, action, directory, on_url=None):
+    """Sign in to (returning the account's label) or out of the account in `directory` with BT's own code."""
+    line, root, env = bt_adapter.account_command(installation, python, action, directory)
+    process = subprocess.Popen(line, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    label, recent = None, deque(maxlen=8)
+    with process:
+        for text in process.stdout:
+            text = text.rstrip()
+            if text.startswith("URL ") and on_url is not None:
+                on_url(text[4:])
+            elif text.startswith("ACCOUNT "):
+                label = json.loads(text[8:])
+            elif text:
+                recent.append(redact(text))
+    logger.info("codex_account_%s exit=%s folder=%s", action, process.returncode, directory)
+    if process.returncode or (action == "login" and label is None):
+        raise RuntimeError("\n".join(recent) or f"BallonsTranslator 結束代碼 {process.returncode}")
+    return label
+
+
+def remove(installation, python, directory):
+    """Sign out (BT also drops the account's key) and delete the account folder."""
+    run(installation, python, "logout", directory)
+    shutil.rmtree(directory)
+
+
+def available(limits, account, now):
+    """True when the account has no quota stop, or its wait is over; unreadable times count as over."""
+    try:
+        return datetime.fromisoformat(limits[account]) <= now
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def pick(accounts, active, limits, now):
+    """The active account when usable, else the next usable one in list order, else the active one."""
+    if active not in accounts:
+        active = accounts[0]
+    start = accounts.index(active)
+    ordered = accounts[start:] + accounts[:start]
+    return next((account for account in ordered if available(limits, account, now)), active)
