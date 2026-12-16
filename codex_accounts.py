@@ -15,6 +15,7 @@ import bt_adapter
 from app_logging import logger, redact
 
 FOLDER = "comic-sorting-accounts"
+RELOGIN = "relogin"  # Stop mark for an account BT reported signed out; cleared by choosing it again.
 
 
 def new_folder(config):
@@ -49,18 +50,28 @@ def remove(installation, python, directory):
     shutil.rmtree(directory)
 
 
+def signed_in(directory):
+    """BT keeps a signed-in account's credentials here and deletes them when it signs out."""
+    return (Path(directory) / "codex" / "http-auth.json").is_file()
+
+
 def available(limits, account, now):
-    """True when the account has no quota stop, or its wait is over; unreadable times count as over."""
+    """True without a stop mark or once a quota wait is over; unreadable times count as over."""
+    value = limits.get(account)
+    if value is None:
+        return True
+    if value == RELOGIN:
+        return False
     try:
-        return datetime.fromisoformat(limits[account]) <= now
-    except (KeyError, TypeError, ValueError):
+        return datetime.fromisoformat(value) <= now
+    except (TypeError, ValueError):
         return True
 
 
-def pick(accounts, active, limits, now):
+def pick(accounts, active, limits, now, usable=lambda account: True):
     """The active account when usable, else the next usable one in list order, else the active one."""
     if active not in accounts:
         active = accounts[0]
     start = accounts.index(active)
     ordered = accounts[start:] + accounts[:start]
-    return next((account for account in ordered if available(limits, account, now)), active)
+    return next((account for account in ordered if available(limits, account, now) and usable(account)), active)

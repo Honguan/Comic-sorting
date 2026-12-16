@@ -72,6 +72,8 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(codex_accounts.pick(accounts, "b", dict.fromkeys(accounts, later), now), "b")
         self.assertEqual(codex_accounts.pick(accounts, "gone", {}, now), "")
         self.assertTrue(codex_accounts.available({"a": "not a time"}, "a", now))
+        self.assertEqual(codex_accounts.pick(accounts, "a", {"a": later}, now, lambda account: account != "b"), "")
+        self.assertEqual(codex_accounts.pick(accounts, "a", {"a": codex_accounts.RELOGIN}, now), "b")
 
 
 if __name__ == "__main__":

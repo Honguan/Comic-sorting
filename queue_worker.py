@@ -465,8 +465,8 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
                      status, action, path, code, reason, exc_info=error)
         failed_paths.add(path)
         emit(("status", index, status, redact(str(error))))
-        if code == "LLM_QUOTA":
-            # Preserve the failed job's quota diagnostic; leave later jobs pending.
+        if code in ("LLM_QUOTA", "LLM_AUTH"):
+            # Every later chapter would fail the same way: keep this diagnostic and leave them pending.
             stop.set()
             logger.error("[%s] queue_stopped error_code=%s reason=%s", run_id, code, reason)
 

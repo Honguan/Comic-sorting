@@ -329,12 +329,10 @@ class WorkflowTests(SharedTkTestCase):
         from datetime import datetime
         q = self.app.translation_queue
         self.addCleanup(q.scheduler.entries.clear)
-        q.accounts.update({'A': 'a@example.com', 'B': 'b@example.com'})
-        self.addCleanup(lambda: [q.accounts.pop(key, None) for key in ('A', 'B')])
-        self.addCleanup(q.account_limits.clear)
+        A, B = self.signed_in_accounts()
         quota_error = 'Codex turn failed: You have hit your usage limit'
         jobs = (Job(self.chapter('Chapter 1'), 'translate'), Job(self.chapter('Chapter 2'), 'translate'))
-        for run_account, expected, delay in (('A', 'B', 0), ('B', '', 0), ('', '', 2)):
+        for run_account, expected, delay in ((A, B, 0), (B, '', 0), ('', '', 2)):
             with self.subTest(run_account=run_account):
                 q.scheduler.entries.clear()
                 jobs[0].status, jobs[0].error = 'failed', quota_error
@@ -352,10 +350,52 @@ class WorkflowTests(SharedTkTestCase):
         self.assertTrue(self.app.save_settings())
         from comic_core import load_json
         saved = load_json(self.settings, {})
-        self.assertEqual(saved['bt_accounts'], [dict(dir='A', name='a@example.com'), dict(dir='B', name='b@example.com')])
-        self.assertEqual(set(saved['bt_account_limits']), {'', 'A', 'B'})
+        self.assertEqual(saved['bt_accounts'], [dict(dir=A, name='a@example.com'), dict(dir=B, name='b@example.com')])
+        self.assertEqual(set(saved['bt_account_limits']), {'', A, B})
         q.render_accounts()
-        self.assertIn('額度用完', q.account_tree.set('account:A', 'status'))
+        self.assertIn('額度用完', q.account_tree.set('account:' + A, 'status'))
+
+    def signed_in_accounts(self):
+        """Two added accounts plus the BT config's own, all signed in (BT's credential file exists)."""
+        q = self.app.translation_queue
+        q.config.set(str(self.folder / 'bt' / 'config.json'))
+        folders = [str(self.folder / 'bt' / name) for name in ('', 'accounts/a', 'accounts/b')]
+        for folder in folders:
+            (Path(folder) / 'codex').mkdir(parents=True, exist_ok=True)
+            (Path(folder) / 'codex' / 'http-auth.json').write_text('{}')
+        q.accounts.update({folders[1]: 'a@example.com', folders[2]: 'b@example.com'})
+        self.addCleanup(lambda: [q.accounts.pop(key, None) for key in folders[1:]])
+        self.addCleanup(q.account_limits.clear)
+        return folders[1:]
+
+    def test_signed_out_account_is_skipped_and_auth_failure_switches_account(self):
+        q = self.app.translation_queue
+        A, B = self.signed_in_accounts()
+        self.addCleanup(q.scheduler.entries.clear)
+        (self.folder / 'bt' / 'codex' / 'http-auth.json').unlink()  # Signed out in BT itself.
+        auth_error = 'BT [ERROR  ] codex_account:show_codex_sign_in_required:26 - Sign in with ChatGPT to use Codex.'
+        quota_error = 'Codex turn failed: You have hit your usage limit'
+        jobs = (Job(self.chapter('Chapter 1'), 'translate', 'failed', quota_error), Job(self.chapter('Chapter 2'), 'translate'))
+        q.quota_resume_hours.set('2')
+        q.active_jobs, q.running, q.run_account = jobs, True, B
+        with mock.patch.object(self.app, 'refresh_series'):
+            q.finish_run()
+        self.assertEqual(q.active_account, A)  # The signed-out default account is passed over.
+        q.render_accounts()
+        self.assertIn('未登入', q.account_tree.set('account:', 'status'))
+        # A then reports its login invalid: it is marked, and nothing usable is left but B's quota wait.
+        q.scheduler.entries.clear()
+        jobs[0].status, jobs[0].error = 'failed', auth_error
+        q.active_jobs, q.running, q.run_account = jobs, True, A
+        with mock.patch.object(self.app, 'refresh_series'):
+            q.finish_run()
+        self.assertEqual(q.account_limits[A], 'relogin')
+        self.assertEqual(q.scheduler.entries, [])
+        self.assertEqual(jobs[0].status, 'pending')
+        self.assertIn('登入失效，請重新登入', q.label.get())
+        q.account_tree.selection_set('account:' + A)
+        q.use_account()
+        self.assertNotIn(A, q.account_limits)
 
     def test_worker_rows_show_each_translating_chapter(self):
         q = self.app.translation_queue

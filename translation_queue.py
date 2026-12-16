@@ -202,12 +202,22 @@ class TranslationQueue:
         ttk.Label(box, textvariable=self.account_message, wraplength=px(560), justify="left").pack(fill="x", pady=px(4, 0))
         self.render_accounts()
 
+    def account_path(self, folder):
+        return Path(folder) if folder else Path(self.config.get()).resolve().parent
+
+    def usable_account(self, folder):
+        return codex_accounts.signed_in(self.account_path(folder))
+
     def render_accounts(self):
         now = datetime.now()
         self.account_tree.delete(*self.account_tree.get_children())
         for folder, name in self.accounts.items():
             status = ["使用中"] if folder == self.active_account else []
-            if not codex_accounts.available(self.account_limits, folder, now):
+            if not self.usable_account(folder):
+                status.append("未登入")
+            elif self.account_limits.get(folder) == codex_accounts.RELOGIN:
+                status.append("登入失效，請重新登入後再設為使用中")
+            elif not codex_accounts.available(self.account_limits, folder, now):
                 until = datetime.fromisoformat(self.account_limits[folder])
                 status.append("額度用完，{0} 後可用".format(until.strftime("%m-%d %H:%M")))
             self.account_tree.insert("", "end", iid="account:" + folder, text=name,
@@ -275,7 +285,10 @@ class TranslationQueue:
             self.account_message.set("請先選擇帳號")
             return
         self.active_account = folder
-        self.account_message.set("使用中：" + self.accounts[folder])
+        if self.account_limits.get(folder) == codex_accounts.RELOGIN:
+            del self.account_limits[folder]  # Choosing it again says it was signed in again.
+        self.account_message.set("使用中：" + self.accounts[folder]
+                                 + ("" if self.usable_account(folder) else "（尚未登入）"))
         self.render_accounts()
         self.app.save_settings()
 
@@ -1482,7 +1495,7 @@ class TranslationQueue:
             elif id(job) in indices and job.path in previous_failures:
                 blocked_jobs.add(indices[id(job)])
         self.run_account = self.active_account = codex_accounts.pick(
-            list(self.accounts), self.active_account, self.account_limits, datetime.now())
+            list(self.accounts), self.active_account, self.account_limits, datetime.now(), self.usable_account)
         self.render_accounts()
         self.show_worker_rows(self.translate_worker_count() if self.workflow_mode() in ("parallel", "translate") else 1)
         options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get(),
@@ -1707,29 +1720,32 @@ class TranslationQueue:
             self.pause_requested.clear()
             self.paused_at = None
             self.app.set_manga_busy(False)
-        quota = [job for job in self.active_jobs
-                 if job.status == "failed" and error_info(job.status, job.error)[0] == "LLM_QUOTA"]
+        codes = [(job, error_info(job.status, job.error)[0]) for job in self.active_jobs if job.status == "failed"]
+        quota = [job for job, code in codes if code == "LLM_QUOTA"]
+        auth = [job for job, code in codes if code == "LLM_AUTH"]
         hours = self.resume_hours()
         switched = False
-        if quota:
-            # This account waits; the next usable one, if any, continues right away.
-            until = datetime.now() + timedelta(hours=hours or 5)
-            self.account_limits[self.run_account] = until.isoformat(timespec="minutes")
-            self.active_account = codex_accounts.pick(list(self.accounts), self.run_account,
-                                                      self.account_limits, datetime.now())
+        if quota or auth:
+            # This account waits (or needs signing in again); the next usable one continues right away.
+            self.account_limits[self.run_account] = (codex_accounts.RELOGIN if auth else (
+                datetime.now() + timedelta(hours=hours or 5)).isoformat(timespec="minutes"))
+            self.active_account = codex_accounts.pick(list(self.accounts), self.run_account, self.account_limits,
+                                                      datetime.now(), self.usable_account)
             switched = self.active_account != self.run_account
             self.render_accounts()
-        if quota and (hours or switched):
-            # The quota failure stays in history; the chapter itself was never wrong, so it runs again.
-            for job in quota:
+            # The failure stays in history; the chapters themselves were never wrong, so they run again.
+            for job in auth + (quota if switched or hours else []):
                 self.reset_status(job)
             self.render()
+            reason = "「{0}」登入失效".format(self.accounts[self.run_account]) if auth else "額度用完"
+            message = reason + ("，請重新登入後再開始" if auth else "，佇列已停止")
+        if switched or (quota and not auth and hours):
             due = self.scheduler.add_resume([job for job in self.active_jobs if job.status in READY],
                                             0 if switched else hours)
-            message = ("額度用完，已換成「{0}」並立即續跑".format(self.accounts[self.active_account]) if switched
+            message = (reason + "，已換成「{0}」並立即續跑".format(self.accounts[self.active_account]) if switched
                        else "額度用完，已排程 {0} 自動續跑".format(due.strftime("%m-%d %H:%M")))
-            logger.info("queue_quota_resume_scheduled hours=%s switched=%s due=%s", hours, switched,
-                        due.isoformat(timespec="minutes"))
+            logger.info("queue_account_resume_scheduled auth=%s hours=%s switched=%s due=%s", bool(auth), hours,
+                        switched, due.isoformat(timespec="minutes"))
         self.label.set(message)
         self.app.save_settings()
         if self.app.base_path.get():

@@ -185,6 +185,21 @@ class ConcurrencyTests(unittest.TestCase):
         quota = next(e for e in self.statuses(events) if e[1] == 0 and e[2] == 'failed')
         self.assertEqual(error_info('failed', quota[3])[0], 'LLM_QUOTA')
 
+    def test_login_failure_stops_all_workers_instead_of_failing_every_chapter(self):
+        self.prepare_all()
+        stop, started = threading.Event(), threading.Barrier(3, timeout=3)
+        def hold(path):
+            started.wait()
+            if path == self.jobs[0].path:
+                raise RuntimeError('BT [ERROR  ] codex_account:show_codex_sign_in_required:26 - Sign in with ChatGPT to use Codex.')
+            self.assertTrue(stop.wait(5))
+            raise RuntimeError('已停止')
+        events = self.run_mode('translate', workers=3, hold=hold, stop=stop)
+        final = {e[1]: e[2] for e in self.statuses(events)}
+        self.assertEqual(final, {0: 'failed', 1: 'cancelled', 2: 'cancelled'})
+        from queue_errors import error_info
+        self.assertEqual(error_info('failed', next(e[3] for e in self.statuses(events) if e[2] == 'failed'))[0], 'LLM_AUTH')
+
     def test_same_folder_never_runs_on_two_workers(self):
         self.prepare_all()
         first = self.jobs[0].path
