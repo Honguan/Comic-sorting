@@ -450,7 +450,8 @@ class TranslationQueue(CodexAccountsPanel):
                 status, error = "cancelled", "上次執行中斷，請確認結果後重試"
             elif status not in STATUSES:
                 status = "pending"
-            self.jobs.append(Job(Path(record["path"]).resolve(), record["action"], status, error))
+            # Saved paths are already resolved; asking Windows again took 3.6 s for 14,000 jobs.
+            self.jobs.append(Job(Path(os.path.abspath(record["path"])), record["action"], status, error))
 
     def open_history(self):
         if self.history_window and self.history_window.winfo_exists():
@@ -804,9 +805,14 @@ class TranslationQueue(CodexAccountsPanel):
         self.pending_file_counts = {}
         keys = {j.path for j in self.jobs}
         self.count_cache = {key: value for key, value in self.count_cache.items() if key in keys}
-        single_root = len({job.path.parent.parent for job in self.jobs}) == 1
+        # Each parent once per job: 14,000 jobs spent over a second just building parent paths.
+        parents = {id(job): (job.path.parent, job.path.parent.parent) for job in self.jobs}
+        single_root = len({roots for _, roots in parents.values()}) == 1
         query = self.search.get().strip().replace("\\", "/").casefold()
         visible = 0
+        groups = set()
+        kinds = {}
+        self.visible_items = set()  # Rows render inserted; only render adds or removes rows.
         for index, job in enumerate(self.jobs, 1):
             item = str(id(job))
             if job.action == "translate" and job.status in READY:
@@ -814,16 +820,22 @@ class TranslationQueue(CodexAccountsPanel):
             if query and query not in str(job.path).replace("\\", "/").casefold():
                 continue
             visible += 1
-            root = "path:" + str(job.path.parent.parent)
-            series = "series:" + str(job.path.parent)
-            if not self.tree.exists(root):
-                path = job.path.parent.parent
+            parent, path = parents[id(job)]
+            root = "path:" + str(path)
+            series = "series:" + str(parent)
+            if root not in groups:
+                groups.add(root)
                 self.tree.insert("", "end", iid=root, text=(path.name or str(path)) if single_root else str(path),
                                  open=bool(query) or open_groups.get(root, single_root))
-            if not self.tree.exists(series):
-                self.tree.insert(root, "end", iid=series, text=job.path.parent.name, open=bool(query) or open_groups.get(series, False))
-            self.tree.insert(series, "end", iid=item, text=f"{index}. {job.path.name}", tags=(job.status,),
-                             values=(FOLDER_KINDS[folder_kind(job.path.name)], ACTIONS[job.action], "" if job.action == "translate" else "—", STATUSES[job.status],
+            if series not in groups:
+                groups.add(series)
+                self.tree.insert(root, "end", iid=series, text=parent.name, open=bool(query) or open_groups.get(series, False))
+            self.visible_items.add(item)
+            name = job.path.name
+            if name not in kinds:
+                kinds[name] = FOLDER_KINDS[folder_kind(name)]
+            self.tree.insert(series, "end", iid=item, text=f"{index}. {name}", tags=(job.status,),
+                             values=(kinds[name], ACTIONS[job.action], "" if job.action == "translate" else "—", STATUSES[job.status],
                                      error_summary(job.status, job.error)))
         # One call: each selection change queues a <<TreeviewSelect>> that reruns update_controls.
         restored = [item for item in selected if self.tree.exists(item)]
@@ -890,14 +902,15 @@ class TranslationQueue(CodexAccountsPanel):
         groups = {}
         for job in self.jobs:
             item = str(id(job))
-            if not self.tree.exists(item):
+            if item not in self.visible_items:
                 continue
             key = job.path
             count = self.count_cache.get(key)
             if job.action == "translate":
                 pages = "{0} 頁".format(f"{count:,}") if count is not None else "計數中" if key not in self.count_cache else "無法計數"
                 self.tree.set(item, "pages", pages)
-            for group in ("path:" + str(job.path.parent.parent), "series:" + str(job.path.parent)):
+            parent = job.path.parent
+            for group in ("path:" + str(parent.parent), "series:" + str(parent)):
                 paths, keys = groups.setdefault(group, (set(), set()))
                 paths.add(job.path)
                 if job.action == "translate":
@@ -985,19 +998,27 @@ class TranslationQueue(CodexAccountsPanel):
             raise ValueError(action)
         affected = []
         picked = {Path(path).resolve() for path in picked}
+        komga = self.app.komga_path.get()
+        # Read once: the 6 MB export record took 60 ms a chapter when each chapter read it again.
+        state = (load_json(Path(komga) / ".comic-sorting-state.json", {})
+                 if action is None and str(komga).strip() else {})
+        jobs = {(job.path, job.action): job for job in self.jobs}
+        added = set()
         for path in paths:
             path = Path(path).resolve()
-            job_action = action_for(path, self.app.komga_path.get(), path in picked) if action is None else action
-            self.count_generation += 1
-            self.count_cache = {key: value for key, value in self.count_cache.items() if key != path}
-            existing = next((job for job in self.jobs if job.path == path and job.action == job_action), None)
+            job_action = action_for(path, komga, path in picked, state) if action is None else action
+            added.add(path)
+            existing = jobs.get((path, job_action))
             if existing:
                 self.recount.add(path)
                 existing.status, existing.error = "pending", ""
             else:
-                existing = Job(path, job_action)
+                existing = jobs[path, job_action] = Job(path, job_action)
                 self.jobs.append(existing)
             affected.append(str(id(existing)))
+        if added:
+            self.count_generation += 1
+            self.count_cache = {key: value for key, value in self.count_cache.items() if key not in added}
         self.render()
         self.app.show_tab(self.queue_tab)
         visible = next((item for item in affected if self.tree.exists(item)), None)

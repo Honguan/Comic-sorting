@@ -56,16 +56,18 @@ class Job:
         return default if self.action == "translate" else self.action == "export"
 
 
-def action_for(path, komga_root, picked=False):
+def action_for(path, komga_root, picked=False, state=None):
     """Export chapters that already have a full result or a verified export; translate the rest.
 
     A chapter the user picked by itself is translated again even if Komga already has it.
+    `state` is the Komga export record, read here when not given.
     """
     if translation_status(path)[0] == "可匯出":
         return "export"
     if not picked and str(komga_root).strip():
         try:
-            chapter_export_verified(path, komga_root, load_json(Path(komga_root) / ".comic-sorting-state.json", {}))
+            chapter_export_verified(path, komga_root, load_json(Path(komga_root) / ".comic-sorting-state.json", {})
+                                    if state is None else state)
             return "export"
         except (OSError, ValueError):
             pass
