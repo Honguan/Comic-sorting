@@ -118,6 +118,16 @@ class ConcurrencyTests(unittest.TestCase):
         self.assert_all_done_once(events)
         self.assertEqual(list(account.iterdir()), [])  # Temporary configs are removed.
 
+    def test_each_translator_uses_its_own_account_folder(self):
+        self.prepare_all()
+        accounts = [self.root / 'comic-sorting-accounts' / name for name in ('a', 'b')]
+        for account in accounts:
+            account.mkdir(parents=True)
+        events = self.run_mode('translate', workers=2, bt_account_dir=str(accounts[0]),
+                               bt_account_dirs=[str(account) for account in accounts])
+        self.assertEqual({Path(config).parent for config in self.configs}, set(accounts))
+        self.assert_all_done_once(events)
+
     def test_three_workers_translate_three_chapters_at_once(self):
         for mode in ('translate', 'parallel'):
             with self.subTest(mode=mode):

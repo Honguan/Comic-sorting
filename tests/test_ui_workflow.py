@@ -338,6 +338,7 @@ class WorkflowTests(SharedTkTestCase):
                 jobs[0].status, jobs[0].error = 'failed', quota_error
                 q.quota_resume_hours.set('2')
                 q.active_jobs, q.running, q.run_account = jobs, True, run_account
+                q.run_accounts, q.job_slots = [q.run_account], {}
                 with mock.patch.object(self.app, 'refresh_series'):
                     q.finish_run()
                 # The last run used the default account after A and B were both used up.
@@ -354,6 +355,25 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(set(saved['bt_account_limits']), {'', A, B})
         q.render_accounts()
         self.assertIn('額度用完', q.account_tree.set('account:' + A, 'status'))
+
+    def test_quota_on_one_translator_marks_only_its_account_and_continues(self):
+        from datetime import datetime
+        q = self.app.translation_queue
+        self.addCleanup(q.scheduler.entries.clear)
+        A, B = self.signed_in_accounts()
+        quota_error = 'Codex turn failed: You have hit your usage limit'
+        jobs = (Job(self.chapter('Chapter 1'), 'translate'), Job(self.chapter('Chapter 2'), 'translate', 'failed', quota_error))
+        q.quota_resume_hours.set('2')
+        q.active_jobs, q.running, q.run_account = jobs, True, ''
+        q.run_accounts, q.job_slots = ['', A, B], {1: 1}  # Chapter 2 ran on the second translator, signed in as A.
+        with mock.patch.object(self.app, 'refresh_series'):
+            q.finish_run()
+        self.assertEqual(set(q.account_limits), {A})
+        self.assertEqual(q.active_account, '')  # The first translator's account still has quota.
+        self.assertEqual(jobs[1].status, 'pending')
+        entry = q.scheduler.entries[0]
+        self.assertAlmostEqual((entry['due'] - datetime.now()).total_seconds(), 0, delta=5)
+        self.assertIn('a@example.com', q.label.get())
 
     def signed_in_accounts(self):
         """Two added accounts plus the BT config's own, all signed in (BT's credential file exists)."""
@@ -378,6 +398,7 @@ class WorkflowTests(SharedTkTestCase):
         jobs = (Job(self.chapter('Chapter 1'), 'translate', 'failed', quota_error), Job(self.chapter('Chapter 2'), 'translate'))
         q.quota_resume_hours.set('2')
         q.active_jobs, q.running, q.run_account = jobs, True, B
+        q.run_accounts, q.job_slots = [q.run_account], {}
         with mock.patch.object(self.app, 'refresh_series'):
             q.finish_run()
         self.assertEqual(q.active_account, A)  # The signed-out default account is passed over.
@@ -387,6 +408,7 @@ class WorkflowTests(SharedTkTestCase):
         q.scheduler.entries.clear()
         jobs[0].status, jobs[0].error = 'failed', auth_error
         q.active_jobs, q.running, q.run_account = jobs, True, A
+        q.run_accounts, q.job_slots = [q.run_account], {}
         with mock.patch.object(self.app, 'refresh_series'):
             q.finish_run()
         self.assertEqual(q.account_limits[A], 'relogin')

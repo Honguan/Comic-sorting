@@ -109,6 +109,8 @@ class TranslationQueue(CodexAccountsPanel):
                 self.accounts[item["dir"]] = str(item.get("name") or Path(item["dir"]).name)
         active = settings.get("bt_active_account", "")
         self.active_account = self.run_account = active if active in self.accounts else ""
+        self.run_accounts = [self.run_account]  # one account per translator of the current run
+        self.job_slots = {}  # job index -> translator slot, so a quota stop marks that translator's account
         limits = settings.get("bt_account_limits")
         self.account_limits = {key: value for key, value in limits.items()
                                if key in self.accounts and isinstance(value, str)} if isinstance(limits, dict) else {}
@@ -1385,12 +1387,16 @@ class TranslationQueue(CodexAccountsPanel):
                 previous_failures.add(job.path)
             elif id(job) in indices and job.path in previous_failures:
                 blocked_jobs.add(indices[id(job)])
-        self.run_account = self.active_account = codex_accounts.pick(
-            list(self.accounts), self.active_account, self.account_limits, datetime.now(), self.usable_account)
+        workers = self.translate_worker_count() if self.workflow_mode() in ("parallel", "translate") else 1
+        self.run_accounts = codex_accounts.spread(list(self.accounts), self.active_account, self.account_limits,
+                                                  datetime.now(), workers, self.usable_account)
+        self.run_account = self.active_account = self.run_accounts[0]
+        self.job_slots = {}
         self.render_accounts()
-        self.show_worker_rows(self.translate_worker_count() if self.workflow_mode() in ("parallel", "translate") else 1)
+        self.show_worker_rows(workers)
         options = (dict(self.settings(), export_webp=self.app.export_webp.get(), manga_root=self.app.base_path.get(),
-                        gcs_upload=self.app.gcs_upload.queue_config(), bt_account_dir=self.run_account),
+                        gcs_upload=self.app.gcs_upload.queue_config(), bt_account_dir=self.run_account,
+                        bt_account_dirs=self.run_accounts),
                    self.app.komga_path.get(), True)
         threading.Thread(target=run_queue, args=(self.active_jobs, *options, self.stop, self.events.put),
                          kwargs={'pause': self.pause_requested, 'checkpoint': self.checkpoint, 'blocked_jobs': blocked_jobs}, daemon=True).start()
@@ -1491,6 +1497,8 @@ class TranslationQueue(CodexAccountsPanel):
                 self.apply_status(event[1], event[2], event[3], phase, names)
                 if slot is not None:
                     self.update_worker(slot, event)
+                    if phase == "translate":
+                        self.job_slots[event[1]] = slot
                 changed = summary_changed = controls_changed = True
             elif event[0] == "phase_failed":
                 self.failure = event[2]
@@ -1617,18 +1625,26 @@ class TranslationQueue(CodexAccountsPanel):
         hours = self.resume_hours()
         switched = False
         if quota or auth:
-            # This account waits (or needs signing in again); the next usable one continues right away.
-            self.account_limits[self.run_account] = (codex_accounts.RELOGIN if auth else (
-                datetime.now() + timedelta(hours=hours or 5)).isoformat(timespec="minutes"))
+            # The accounts these translators used wait (or need signing in again); a usable one continues at once.
+            runs, slots = self.run_accounts, self.job_slots
+            index = {id(job): position for position, job in enumerate(self.active_jobs)}
+            wait = (datetime.now() + timedelta(hours=hours or 5)).isoformat(timespec="minutes")
+            spent = {}
+            for job in quota + auth:  # A login failure outranks a quota wait on the same account.
+                spent[runs[slots.get(index[id(job)], 0) % len(runs)]] = codex_accounts.RELOGIN if any(job is item for item in auth) else wait
+            self.account_limits.update(spent)
             self.active_account = codex_accounts.pick(list(self.accounts), self.run_account, self.account_limits,
                                                       datetime.now(), self.usable_account)
-            switched = self.active_account != self.run_account
+            switched = (codex_accounts.available(self.account_limits, self.active_account, datetime.now())
+                        and self.usable_account(self.active_account))
             self.render_accounts()
             # The failure stays in history; the chapters themselves were never wrong, so they run again.
             for job in auth + (quota if switched or hours else []):
                 self.reset_status(job)
             self.render()
-            reason = "「{0}」登入失效".format(self.accounts[self.run_account]) if auth else "額度用完"
+            names = "、".join(self.accounts[account] for account, mark in spent.items()
+                             if (mark == codex_accounts.RELOGIN) == bool(auth))
+            reason = "「{0}」{1}".format(names, "登入失效" if auth else "額度用完")
             message = reason + ("，請重新登入後再開始" if auth else "，佇列已停止")
         if switched or (quota and not auth and hours):
             due = self.scheduler.add_resume([job for job in self.active_jobs if job.status in READY],

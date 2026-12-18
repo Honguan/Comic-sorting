@@ -75,6 +75,17 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(codex_accounts.pick(accounts, "a", {"a": later}, now, lambda account: account != "b"), "")
         self.assertEqual(codex_accounts.pick(accounts, "a", {"a": codex_accounts.RELOGIN}, now), "b")
 
+    def test_spread_gives_each_translator_the_next_usable_account(self):
+        now = datetime(2026, 12, 16, 12)
+        later = (now + timedelta(hours=1)).isoformat()
+        accounts = ["", "a", "b"]
+        self.assertEqual(codex_accounts.spread(accounts, "a", {}, now, 3), ["a", "b", ""])
+        self.assertEqual(codex_accounts.spread(accounts, "a", {}, now, 5), ["a", "b", "", "a", "b"])
+        self.assertEqual(codex_accounts.spread(accounts, "", {"a": later}, now, 3), ["", "b", ""])
+        self.assertEqual(codex_accounts.spread(accounts, "a", {}, now, 2, lambda account: account != "b"), ["a", ""])
+        self.assertEqual(codex_accounts.spread(accounts, "b", dict.fromkeys(accounts, later), now, 2), ["b", "b"])
+        self.assertEqual(codex_accounts.spread([""], "", {}, now, 1), [""])
+
 
 if __name__ == "__main__":
     unittest.main()

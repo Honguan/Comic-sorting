@@ -158,7 +158,10 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                 emit(('phase_event', phase, event, *tag))
 
         try:
-            run_phased_jobs(jobs, dict(settings, bt_workflow=phase), output, skip, stop,
+            # Each translator signs in with its own account when there are several (prepare uses the first).
+            accounts = settings.get("bt_account_dirs") or [settings.get("bt_account_dir", "")]
+            run_phased_jobs(jobs, dict(settings, bt_workflow=phase, bt_account_dir=accounts[slot % len(accounts)]),
+                            output, skip, stop,
                             forward, checkpoint=persist, blocked_jobs=blocked_jobs,
                             before_job=before)
         except Exception as error:

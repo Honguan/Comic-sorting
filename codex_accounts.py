@@ -68,6 +68,17 @@ def available(limits, account, now):
         return True
 
 
+def spread(accounts, active, limits, now, count, usable=lambda account: True):
+    """An account for each of `count` translators: usable ones from the active account on, reused in turn.
+
+    Separate accounts spend separate quotas and do not refresh one sign-in from several BTs at once."""
+    first = pick(accounts, active, limits, now, usable)
+    start = accounts.index(first)
+    ordered = [account for account in accounts[start:] + accounts[:start]
+               if available(limits, account, now) and usable(account)] or [first]
+    return [ordered[slot % len(ordered)] for slot in range(count)]
+
+
 def pick(accounts, active, limits, now, usable=lambda account: True):
     """The active account when usable, else the next usable one in list order, else the active one."""
     if active not in accounts:
