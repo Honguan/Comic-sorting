@@ -33,7 +33,7 @@ import codex_accounts
 ACTIONS = {"translate": "翻譯", "export": "匯出", "cleanup": "清理"}
 WORKFLOWS = {"parallel": "前處理與翻譯並行", "prepare": "只跑前處理", "translate": "只翻譯已前處理"}
 START_TEXT = {"parallel": "開始執行", "prepare": "開始前處理", "translate": "開始翻譯"}
-MAX_TRANSLATE_WORKERS = 8
+MAX_TRANSLATE_WORKERS = 3  # 5 BTs on one account drew constant Codex request failures (2026-12-17); 3 did not.
 STATUSES = {"pending": "待執行", "running": "執行中", "done": "完成",
             "prepared": "待翻譯", "skipped": "已略過",
             "done_warning": "完成需檢查",
@@ -661,9 +661,11 @@ class TranslationQueue:
             count = 0
         if 1 <= count <= MAX_TRANSLATE_WORKERS:
             return count
-        logger.warning("translate_workers_invalid value=%r reset=1", text)
-        self.translate_workers.set("1")
-        return 1
+        # A count saved under the old, higher limit keeps working at the new limit.
+        reset = MAX_TRANSLATE_WORKERS if count > MAX_TRANSLATE_WORKERS else 1
+        logger.warning("translate_workers_invalid value=%r reset=%s", text, reset)
+        self.translate_workers.set(str(reset))
+        return reset
 
     def settings(self):
         return dict(bt_path=self.installation.get(), bt_config=self.config.get(),

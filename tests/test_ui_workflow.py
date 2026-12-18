@@ -423,11 +423,11 @@ class WorkflowTests(SharedTkTestCase):
         self.assertTrue(self.app.save_settings())
         from comic_core import load_json
         self.assertEqual(load_json(self.settings, {})['bt_translate_workers'], 3)
-        for value in ('0', 'abc', '2.5', '99'):
+        for value, expected in (('0', 1), ('abc', 1), ('2.5', 1), ('5', 3), ('99', 3)):
             with self.subTest(value=value), self.assertLogs('comic_sorting', 'WARNING') as logs:
                 q.translate_workers.set(value)
-                self.assertEqual(q.settings()['bt_translate_workers'], 1)
-                self.assertEqual(q.translate_workers.get(), '1')
+                self.assertEqual(q.settings()['bt_translate_workers'], expected)
+                self.assertEqual(q.translate_workers.get(), str(expected))
                 self.assertIn('translate_workers_invalid', logs.output[0])
 
     def test_horizontal_scrollbars_show_only_when_lists_overflow(self):
