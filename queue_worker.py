@@ -315,11 +315,14 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
         invalidate_prepared(path)
     if phase != "prepare":
         invalidate_translated(path)
-    diagnostic = run_translation(*translator_command(settings["bt_path"], settings["bt_config"],
-                                                     settings.get("bt_python", ""), path), stop,
-                                 lambda *values: emit(("bt_progress", *values)), log_context=job_id,
-                                 timing=lambda name, seconds: emit(("stage_time", index, name, seconds)),
-                                 session=session, chapter=path)
+    try:
+        diagnostic = run_translation(*translator_command(settings["bt_path"], settings["bt_config"],
+                                                         settings.get("bt_python", ""), path), stop,
+                                     lambda *values: emit(("bt_progress", *values)), log_context=job_id,
+                                     timing=lambda name, seconds: emit(("stage_time", index, name, seconds)),
+                                     session=session, chapter=path)
+    finally:
+        bt_adapter.release(path)
     diagnostic = diagnostic if isinstance(diagnostic, str) else None
     completion_note = diagnostic or ""
     if phase == "prepare":
@@ -395,7 +398,8 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             logger.warning("[%s] gcs_upload_failed object=%s error=%s", job_id, name, redact(str(error)))
             completion_note = "\n".join(filter(None, (completion_note, "上傳失敗，已保留快取、result 與 CBZ：{0}".format(redact(str(error))))))
     if not upload_failed and (action == "cleanup" or (whole_chapter and settings.get("bt_cleanup", False) and action in ("translate", "export"))):
-        folders, removed, errors = clear_work_folders(path, output, include_result=settings.get("bt_cleanup_result", False))
+        with EXPORT_STATE_LOCK:  # Reads the export records and the CBZ another chapter may be replacing.
+            folders, removed, errors = clear_work_folders(path, output, include_result=settings.get("bt_cleanup_result", False))
         logger.info("[%s] cleanup_result folders=%s removed=%s errors=%s", job_id, folders, removed, errors)
         if errors:
             raise RuntimeError("\n".join(errors))
@@ -405,7 +409,8 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             # A chapter directly under the manga root would make the root itself the "series".
             if not str(root).strip() or Path(root).resolve() != path.parent.parent.resolve():
                 raise ValueError("作品資料夾不在漫畫根目錄的下一層，保留作品")
-            chapters = remove_completed_series(path.parent, output, path.parent.parent)
+            with EXPORT_STATE_LOCK:
+                chapters = remove_completed_series(path.parent, output, path.parent.parent)
             logger.info("[%s] series_recycled path=%s chapters=%s", job_id, path.parent, chapters)
             completion_note = "\n".join(filter(None, (completion_note, "整部作品已完成匯出，作品資料夾已移至資源回收筒")))
         except Exception as error:
@@ -413,11 +418,12 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             logger.info("[%s] series_kept path=%s reason=%s", job_id, path.parent, redact(str(error)))
     if gcs and not upload_failed and gcs["delete"]:
         archive = Path(result_path)
-        archive.unlink()  # Verified in the cloud; cleanup above already used the local copy.
-        try:
-            archive.parent.rmdir()  # Only when the series folder in Komga is now empty.
-        except OSError:
-            pass
+        with EXPORT_STATE_LOCK:  # Another chapter of the series may be creating its CBZ in this folder.
+            archive.unlink()  # Verified in the cloud; cleanup above already used the local copy.
+            try:
+                archive.parent.rmdir()  # Only when the series folder in Komga is now empty.
+            except OSError:
+                pass
         logger.info("[%s] gcs_local_deleted path=%s", job_id, archive)
         # The CBZ now lives only in the bucket: point at its Komga folder, or at nothing.
         result_path = archive.parent if archive.parent.is_dir() else None

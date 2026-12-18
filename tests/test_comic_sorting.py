@@ -149,7 +149,7 @@ class ComicSortingTests(unittest.TestCase):
             (first / "result" / "1.webp").write_bytes(b"first")
             (second / "result" / "1.webp").write_bytes(b"second")
 
-            folders = comic.FileAggregatorApp.get_folders_with_numbers(root)
+            folders = comic.scan_folder_data(root)[0]
 
             self.assertEqual([Path(item[0]) for item in folders], [second, first])
 

@@ -143,7 +143,7 @@ class FileImprovementsTests(unittest.TestCase):
         real = self.chapter("Series/Chapter 1")
         for name in ("Chapter 1/mask/Chapter 9", ".Chapter 1-2.tmp", ".Chapter 1-2.backup"):
             self.chapter(f"Series/{name}")
-        self.assertEqual([Path(f[0]) for f in comic.FileAggregatorApp.get_folders_with_numbers(self.root)], [real])
+        self.assertEqual([Path(f[0]) for f in comic_core.scan_folder_data(self.root)[0]], [real])
 
     @unittest.skipUnless(os.name == "nt", "Windows junctions")
     def test_scan_and_size_do_not_follow_junctions(self):
@@ -155,7 +155,7 @@ class FileImprovementsTests(unittest.TestCase):
         CreateJunction(str(outside.parent), str(link))
         try:
             self.assertEqual(comic_core.folder_size(chapter), expected)
-            self.assertEqual([Path(f[0]) for f in comic.FileAggregatorApp.get_folders_with_numbers(chapter.parent)], [chapter])
+            self.assertEqual([Path(f[0]) for f in comic_core.scan_folder_data(chapter.parent)[0]], [chapter])
         finally:
             self.assertEqual(link.parent.resolve(), chapter.resolve())
             link.rmdir()

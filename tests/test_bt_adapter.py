@@ -26,8 +26,27 @@ class BTAdapterTests(unittest.TestCase):
         self.assertEqual(link.resolve(), chapter)
         self.assertEqual((link / '1.png').read_bytes(), b'page')
         self.assertEqual(bt_adapter.folder(chapter), str(link))  # Same name on every run.
-        os.rmdir(link)
+        bt_adapter.release(chapter)
+        self.assertFalse(os.path.lexists(link))
         self.assertTrue((chapter / '1.png').exists())  # Removing the link keeps the chapter.
+        bt_adapter.release(chapter)  # Already gone: nothing to do.
+        bt_adapter.release(plain)
+
+    def test_release_without_a_chapter_removes_every_leftover_junction(self):
+        from unittest import mock
+        chapter = self.root / 'Chapter 1, Part 2'
+        chapter.mkdir()
+        (chapter / '1.png').write_bytes(b'page')
+        temp = self.root / 'temp'
+        temp.mkdir()
+        with mock.patch('bt_adapter.tempfile.gettempdir', return_value=str(temp)):
+            link = Path(bt_adapter.folder(chapter))
+            stray = link.parent / 'not-a-link'
+            stray.mkdir()
+            bt_adapter.release()
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue(stray.is_dir())  # Only junctions are removed.
+        self.assertTrue((chapter / '1.png').exists())
 
     def test_phase_config_changes_only_the_four_stage_flags(self):
         config = self.root / 'config.json'

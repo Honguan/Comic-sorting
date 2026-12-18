@@ -21,7 +21,7 @@ from comic_core import (
     natural_sort_key, updated_at, folder_size, format_size,
     clear_work_folders, delete_manga_folder, remove_completed_series,
     output_path_for, validate_cbz, create_cbz, load_json, save_json, export_chapter,
-    get_folders_with_numbers, rescan_series, scan_folder_data,
+    rescan_series, scan_folder_data,
 )
 
 
@@ -716,7 +716,6 @@ class FileAggregatorApp:
         tab = str(self.queue_tab)
         return widget is not None and (str(widget) == tab or str(widget).startswith(tab + "."))
 
-    get_folders_with_numbers = staticmethod(get_folders_with_numbers)
 
     def fit_folder_columns(self, event):
         if self.pane_zoom.animating:
@@ -882,6 +881,8 @@ if __name__ == "__main__":
                 sys.exit(0)
         configure_logging()
         logger.info("application_start executable=%s", sys.executable)
+        import bt_adapter
+        bt_adapter.release()  # Junctions a crash or an older version left in the temp folder.
         if os.name == "nt":
             try:
                 # System-aware DPI lets Tk draw sharp text; ui_theme.px scales the fixed layout sizes.

@@ -52,11 +52,11 @@ class AppLoggingTests(unittest.TestCase):
 
     def test_log_rotation_is_bounded(self):
         handler = logger.handlers[0]
-        self.assertEqual((handler.maxBytes, handler.backupCount), (10 * 1024 * 1024, 3))
+        self.assertEqual((handler.maxBytes, handler.backupCount), (10 * 1024 * 1024, 10))
         handler.maxBytes = 512
         for _ in range(30):
             logger.info("x" * 200)
-        self.assertEqual(len(list(self.log.parent.glob("test.log*"))), 4)
+        self.assertEqual(len(list(self.log.parent.glob("test.log*"))), 11)
 
     def test_prefixed_credentials_are_redacted_in_worker_errors_and_logs(self):
         script = self.root / "failure.py"

@@ -74,13 +74,30 @@ def account_command(installation, python, action, directory):
     return [str(executable), "-u", "-c", ACCOUNT_SCRIPT, action, str(config)], root, env
 
 
+def _link(chapter):
+    # A stable name keeps BT's per-folder project file the same across runs and phases.
+    return Path(tempfile.gettempdir()) / "comic-sorting-bt" / hashlib.sha1(str(chapter).encode()).hexdigest()[:12]
+
+
+def release(chapter=None):
+    """Remove the chapter's junction, or every leftover one without a chapter.
+
+    A temp cleaner that follows links (`del /s`) would delete the pages behind a junction left in place."""
+    links = [_link(Path(chapter).resolve())] if chapter is not None else list(_link("").parent.glob("*"))
+    for link in links:
+        try:
+            if os.path.isjunction(link):
+                os.rmdir(link)  # Removes only the link.
+        except OSError:
+            pass  # Still open in BT; the next application start removes it.
+
+
 def folder(chapter):
     """BT splits folder lists on commas; give it a comma-free junction to such chapters."""
     chapter = Path(chapter).resolve()
     if "," not in str(chapter):
         return str(chapter)
-    # A stable name keeps BT's per-folder project file the same across runs and phases.
-    link = Path(tempfile.gettempdir()) / "comic-sorting-bt" / hashlib.sha1(str(chapter).encode()).hexdigest()[:12]
+    link = _link(chapter)
     if link.exists() and link.resolve() != chapter:
         os.rmdir(link)  # A junction pointing elsewhere; rmdir removes only the link.
     if not link.exists():

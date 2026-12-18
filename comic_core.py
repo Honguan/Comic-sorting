@@ -604,20 +604,6 @@ def _library_directories(base_path):
                        and not is_link_or_junction(entry))
 
 
-def get_folders_with_numbers(base_path):
-    base = Path(base_path)
-    folders = []
-    for folder, directories, files, _modified in _library_directories(base):
-        number = chapter_number(folder.name)
-        has_result = any(entry.name.casefold() == "result" for entry in directories)
-        has_images = any(os.path.splitext(entry.name)[1].casefold() in IMAGE_EXTENSIONS for entry in files)
-        if folder != base and number is not None and (has_result or has_images):
-            folders.append((str(folder), folder.name, number))
-    return sorted(folders, key=lambda item: (
-        natural_sort_key(str(Path(item[0]).parent.relative_to(base))),
-        item[2], natural_sort_key(item[1])))
-
-
 def _chapter_inventory(chapter, directories, files, modified):
     """Read source/result names, size, and timestamps from the same enumeration."""
     sources, translated = [], []
