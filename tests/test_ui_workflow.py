@@ -397,6 +397,21 @@ class WorkflowTests(SharedTkTestCase):
         q.use_account()
         self.assertNotIn(A, q.account_limits)
 
+    def test_finished_quota_wait_clears_and_choosing_an_account_clears_its_wait(self):
+        from datetime import datetime, timedelta
+        q = self.app.translation_queue
+        A, B = self.signed_in_accounts()
+        q.account_limits[A] = (datetime.now() - timedelta(minutes=1)).isoformat(timespec="minutes")
+        q.account_limits[B] = (datetime.now() + timedelta(hours=1)).isoformat(timespec="minutes")
+        q.render_accounts()
+        self.assertEqual(q.account_tree.set('account:' + A, 'status'), '可用')
+        self.assertNotIn(A, q.account_limits)
+        self.assertIsNotNone(q.account_after)  # Redraws when B's wait ends.
+        q.account_tree.selection_set('account:' + B)
+        q.use_account()
+        self.assertNotIn(B, q.account_limits)
+        self.assertIsNone(q.account_after)
+
     def test_worker_rows_show_each_translating_chapter(self):
         q = self.app.translation_queue
         q.active_jobs = (Job(self.chapter('Chapter 1'), 'translate'), Job(self.chapter('Chapter 2'), 'translate'))

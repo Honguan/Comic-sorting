@@ -210,6 +210,16 @@ class TranslationQueue:
 
     def render_accounts(self):
         now = datetime.now()
+        # A finished quota wait is dropped, and the table redraws when the next one ends.
+        for folder in [key for key, value in self.account_limits.items()
+                       if value != codex_accounts.RELOGIN and codex_accounts.available(self.account_limits, key, now)]:
+            del self.account_limits[folder]
+        if getattr(self, "account_after", None):
+            self.root.after_cancel(self.account_after)
+        waits = [datetime.fromisoformat(value) for value in self.account_limits.values()
+                 if value != codex_accounts.RELOGIN]
+        self.account_after = (self.root.after(int((min(waits) - now).total_seconds() * 1000) + 1000,
+                                              self.render_accounts) if waits else None)
         self.account_tree.delete(*self.account_tree.get_children())
         for folder, name in self.accounts.items():
             status = ["使用中"] if folder == self.active_account else []
@@ -285,8 +295,8 @@ class TranslationQueue:
             self.account_message.set("請先選擇帳號")
             return
         self.active_account = folder
-        if self.account_limits.get(folder) == codex_accounts.RELOGIN:
-            del self.account_limits[folder]  # Choosing it again says it was signed in again.
+        # Choosing it again says it was signed in again, or that its quota is back.
+        self.account_limits.pop(folder, None)
         self.account_message.set("使用中：" + self.accounts[folder]
                                  + ("" if self.usable_account(folder) else "（尚未登入）"))
         self.render_accounts()
