@@ -509,6 +509,30 @@ class QueueWorkerTests(unittest.TestCase):
         self.assertIn('1.', status[-1][3])
         self.assertEqual(error_info('failed', status[-1][3])[0], 'SOURCE_DUPLICATE')
 
+    def test_parallel_exports_keep_every_chapter_record(self):
+        import json
+        import time
+        from queue_worker import complete_job
+        output = self.root / 'output'
+        chapters = [self.chapter(f'Chapter {index}') for index in (1, 2)]
+
+        def slow_export(series, chapter, target, state, *_args, **_kwargs):
+            state[f'{series.name}/{chapter.name}'] = {'output': chapter.name}
+            time.sleep(0.2)  # Both chapters would load the state file before either saves it.
+            return 'created', Path(target) / f'{chapter.name}.cbz'
+
+        with mock.patch('queue_worker.export_chapter', side_effect=slow_export):
+            threads = [threading.Thread(target=complete_job, args=(
+                Job(chapter, 'translate'), index, chapter, (True, '', None, chapter / 'result'),
+                dict(bt_export=True), str(output), False, threading.Event(), lambda _event: None,
+                f'run/{index}', None)) for index, chapter in enumerate(chapters)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        state = json.loads((output / '.comic-sorting-state.json').read_text(encoding='utf-8'))
+        self.assertEqual(sorted(state), ['漫畫/Chapter 1', '漫畫/Chapter 2'])
+
     def test_empty_or_html_sources_fail_before_starting_translator(self):
         from queue_errors import error_info
         chapter = self.chapter()
