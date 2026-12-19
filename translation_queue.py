@@ -18,7 +18,7 @@ from ui_interactions import bind_search_shortcuts, bind_table_shortcuts, copy_ma
 from queue_worker import BT_STAGES, Job, translator_command
 from queue_parallel import run_queue
 from app_logging import logger, log_path, redact
-from ui_theme import SEARCH_DELAY, TreeTooltip, autohide, px, restart_after
+from ui_theme import SEARCH_DELAY, TreeTooltip, WidgetTooltip, autohide, px, restart_after
 from comic_core import (FOLDER_KINDS, folder_kind, image_files, image_count, load_export_state,
                         save_export_state)
 from queue_history import HistoryWindow, elapsed_text, save_run
@@ -89,6 +89,7 @@ class TranslationQueue(CodexAccountsPanel):
         self.count_generation = 0
         self.count_after = None
         app.root.bind("<Destroy>", self.close_counts, add="+")
+        self.progress_shown = False
         self.stop = threading.Event()
         self.pause_requested = threading.Event()
         self.paused_at = None
@@ -143,19 +144,20 @@ class TranslationQueue(CodexAccountsPanel):
         self.steps_box.pack(fill="x", padx=px(8), pady=px(8, 0), before=body.winfo_children()[0])
         config_box = ttk.LabelFrame(body, text="BallonsTranslator", padding=px(8))
         config_box.pack(fill="x", padx=px(8), pady=px(0, 8))
-        for title, variable, directory in (("安裝路徑", self.installation, True),
-                                          ("設定檔", self.config, False),
-                                          ("Python（空白使用內附環境）", self.python, False)):
-            row = ttk.Frame(config_box)
-            row.pack(fill="x", pady=px(2))
-            ttk.Label(row, text=title).pack(anchor="w")
-            field = ttk.Frame(row)
-            field.pack(fill="x")
-            entry = ttk.Entry(field, textvariable=variable, width=8)
+        fields = ttk.Frame(config_box)
+        fields.pack(fill="x")
+        fields.columnconfigure(1, weight=1)
+        for row, (title, variable, directory) in enumerate((("安裝路徑", self.installation, True),
+                                                            ("設定檔", self.config, False),
+                                                            ("Python（空白用內附）", self.python, False))):
+            ttk.Label(fields, text=title).grid(row=row, column=0, sticky="w", padx=px(0, 8))
+            entry = ttk.Entry(fields, textvariable=variable, width=8)
+            entry.grid(row=row, column=1, sticky="ew", pady=px(2))
             entry.bind("<FocusOut>", lambda _event: self.app.save_settings())
             self.controls.append(entry)
-            self.button(field, "瀏覽", lambda v=variable, d=directory: self.browse(v, d)).pack_configure(side="right")
-            entry.pack(side="left", fill="x", expand=True)
+            browse = ttk.Button(fields, text="瀏覽", width=0, command=lambda v=variable, d=directory: self.browse(v, d))
+            browse.grid(row=row, column=2, padx=px(4, 0))
+            self.controls.append(browse)
         settings_actions = ttk.Frame(config_box)
         settings_actions.pack(fill="x", pady=px(6, 0))
         self.button(settings_actions, "開啟原生設定介面", self.open_settings)
@@ -204,20 +206,18 @@ class TranslationQueue(CodexAccountsPanel):
                                     ("cleanup_result", "連同 result", self.cleanup_result),
                                     ("remove_series", "整部完成後移除作品", self.remove_series),
                                     ("open_after", "完成後開啟資料夾", self.open_after_completion)):
-            button = ttk.Checkbutton(self.steps_box, text=text, variable=variable,
-                                     command=self.output_options_changed)
-            button.grid(row=len(self.step_buttons) // 3, column=len(self.step_buttons) % 3, sticky="w", padx=px(0, 12))
-            self.step_buttons[key] = button
-
-        def reflow_steps(event):
-            widest = max(button.winfo_reqwidth() for button in self.step_buttons.values()) + px(12)
-            columns = max(1, min(3, event.width // widest))
-            for index, button in enumerate(self.step_buttons.values()):
-                button.grid_configure(row=index // columns, column=index % columns)
-        self.steps_box.bind("<Configure>", reflow_steps)
+            self.step_buttons[key] = ttk.Checkbutton(self.steps_box, text=text, variable=variable,
+                                                     command=self.output_options_changed)
+        # Indented under the step they depend on, so a greyed-out switch says why.
+        for row, (indent, keys) in enumerate(((0, ("export",)), (1, ("webp", "upload")),
+                                              (1, ("cleanup", "cleanup_result")), (1, ("remove_series",)),
+                                              (0, ("open_after",)))):
+            for column, key in enumerate(keys):
+                self.step_buttons[key].grid(row=row, column=column, sticky="w",
+                                            padx=(px(24) * indent if column == 0 else 0, px(16)), pady=px(1))
 
     def build_search_row(self, box):
-        search_row = ttk.Frame(box)
+        search_row = self.search_row = ttk.Frame(box)
         search_row.pack(fill="x", pady=px(4, 0))
         ttk.Label(search_row, text="搜尋").pack(side="left", padx=px(0, 6))
         self.search = tk.StringVar()
@@ -248,7 +248,7 @@ class TranslationQueue(CodexAccountsPanel):
         self.tree.column("error_reason", width=px(220), minwidth=px(40), stretch=False)
         vertical = ttk.Scrollbar(tree_frame, command=self.tree.yview)
         horizontal = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=autohide(horizontal))
+        self.tree.configure(yscrollcommand=autohide(vertical), xscrollcommand=autohide(horizontal))
         self.tooltip = TreeTooltip(self.tree)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vertical.grid(row=0, column=1, sticky="ns")
@@ -326,14 +326,18 @@ class TranslationQueue(CodexAccountsPanel):
         summary_label.pack(fill="x", pady=px(2, 0))
         summary_label.bind("<Configure>", lambda event: summary_label.configure(wraplength=event.width)
                            if event.width > 100 and not self.app.pane_zoom.animating else None)
-        self.total = ttk.Progressbar(footer)
-        self.total.pack(fill="x")
+        self.summary_tooltip = WidgetTooltip(summary_label, lambda: self.summary.get().replace("｜", "\n"))
+        # The run bars appear with the first run; before it they would only show empty rows.
+        self.total_row = ttk.Frame(footer)
+        self.total = ttk.Progressbar(self.total_row)
+        self.total.pack(side="left", fill="x", expand=True)
+        self.total_text = tk.StringVar()
+        ttk.Label(self.total_row, textvariable=self.total_text, style="Muted.TLabel").pack(side="left", padx=px(8, 0))
         self.label = tk.StringVar(value="BallonsTranslator：待命")
         self.stage = ttk.Progressbar(footer)
-        elapsed_row = ttk.Frame(footer)
+        elapsed_row = self.elapsed_row = ttk.Frame(footer)
         elapsed_row.pack(fill="x", pady=px(2, 0))
         progress_grid = ttk.Frame(footer)
-        progress_grid.pack(fill="x", pady=px(4, 0))
         stage_label = ttk.Label(elapsed_row, textvariable=self.label, width=1, wraplength=px(300))
         stage_label.pack(side="left", fill="x", expand=True, padx=px(0, 8))
         stage_label.bind("<Configure>", lambda event: stage_label.configure(wraplength=event.width)
@@ -350,6 +354,17 @@ class TranslationQueue(CodexAccountsPanel):
         self.footer_buttons = (self.start_button, self.start_options, self.stop_button)
         for button in self.footer_buttons:
             button.pack_forget()
+
+    def set_total(self, value):
+        self.total.configure(value=value)
+        self.total_text.set("{0:,} / {1:,}".format(int(value), int(float(self.total.cget("maximum")))))
+
+    def show_run_progress(self, shown):
+        """Total and per-stage bars, from the first run of this session on."""
+        self.progress_shown = shown
+        if shown and self.total_row.winfo_manager() != "pack":
+            self.total_row.pack(fill="x", before=self.elapsed_row)
+            self.progress_grid.pack(fill="x", pady=px(4, 0), after=self.elapsed_row)
 
     def build_stage_progress(self, progress_grid):
         progress_grid.columnconfigure(2, weight=1)
@@ -777,7 +792,13 @@ class TranslationQueue(CodexAccountsPanel):
         self.action_states = {label: "normal" if not busy and value else "disabled" for label, value in enabled.items()}
         # Deselecting is harmless while the queue runs.
         self.action_states["取消選取"] = "normal" if selection else "disabled"
-        self.app.enqueue_hint.configure(text="" if self.jobs else ENQUEUE_HINT)
+        hint = self.app.enqueue_hint
+        packed = hint.winfo_manager() == "pack"
+        if self.jobs and packed:
+            hint.pack_forget()
+        elif not self.jobs and not packed:
+            hint.pack(fill="x", pady=px(0, 8), before=self.search_row)
+        self.show_run_progress(self.running or self.progress_shown)
 
     def filter_jobs(self):
         self.search_after = restart_after(self.root, self.search_after, SEARCH_DELAY, self.apply_queue_filter)
@@ -846,7 +867,7 @@ class TranslationQueue(CodexAccountsPanel):
             self.tree.focus(focus)
         if view:
             self.tree.yview_moveto(view[0])
-        self.search_count.set("顯示 {0:,} / {1:,} 項".format(visible, len(self.jobs)))
+        self.search_count.set("顯示 {0:,} / {1:,} 項".format(visible, len(self.jobs)) if query else "")
         self.update_group_counts()
         self.update_summary()
         self.count_pages()
@@ -957,10 +978,8 @@ class TranslationQueue(CodexAccountsPanel):
         self.summary.set("佇列 {0} 項｜待執行 {1}｜完成 {2}｜需處理 {3}".format(
             len(self.jobs), pending, done, attention) + retries + files + notes)
         preview = "佇列 {0} 項 · 待執行 {1} · 完成 {2}".format(len(self.jobs), pending, done)
-        if attention:
+        if attention:  # Failures are part of it; the full split is in the summary tooltip.
             preview += " · 需處理 {0}".format(attention)
-        if failures:
-            preview += " · 失敗 {0}".format(failures)
         if counts:
             pages = files.lstrip("｜ |") if any(count is not None for count in counts) else "頁數尚未確認"
             preview += "\n" + pages + notes
@@ -1428,7 +1447,8 @@ class TranslationQueue(CodexAccountsPanel):
         self.paused_at = None
         self.app.set_manga_busy(True)
         self.app.show_tab(self.queue_tab)
-        self.total.configure(maximum=len(self.active_jobs), value=0)
+        self.total.configure(maximum=len(self.active_jobs))
+        self.set_total(0)
         self.stage.configure(value=0)
         self.stage.pack_forget()
         self.reset_bt_progress()
@@ -1594,10 +1614,11 @@ class TranslationQueue(CodexAccountsPanel):
                     continue
                 if not self.stop.is_set():
                     self.label.set(f"{chapter}{event[1]}: {event[2]}%")
-                self.stage.pack(fill="x", after=self.total)
+                self.show_run_progress(True)
+                self.stage.pack(fill="x", after=self.total_row)
                 self.stage.configure(value=event[2])
             elif event[0] == "total":
-                self.total.configure(value=event[1])
+                self.set_total(event[1])
                 if self.history_run is not None:
                     self.history_run['elapsed_seconds'] = time.monotonic() - self.started_at
                     self.save_history()

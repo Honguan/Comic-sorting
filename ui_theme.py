@@ -82,6 +82,39 @@ class TreeTooltip:
         self.item = None
 
 
+class WidgetTooltip:
+    """Show text() near the pointer after the pointer rests on widget; nothing when text() is empty."""
+
+    def __init__(self, widget, text, delay=500):
+        self.widget, self.text, self.delay, self.after, self.tip = widget, text, delay, None, None
+        widget.bind("<Enter>", self.enter, add="+")
+        for sequence in ("<Leave>", "<ButtonPress>"):
+            widget.bind(sequence, self.hide, add="+")
+
+    def enter(self, event):
+        self.hide()
+        self.after = self.widget.after(self.delay, lambda: self.show(event.x_root, event.y_root))
+
+    def show(self, x, y):
+        self.after = None
+        text = self.text()
+        if not text:
+            return
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.overrideredirect(True)
+        self.tip.attributes("-topmost", True)
+        ttk.Label(self.tip, text=text, padding=px(8, 4), background="#ffffff", borderwidth=1, relief="solid").pack()
+        self.tip.geometry(f"+{x + px(12)}+{y + px(16)}")
+
+    def hide(self, _event=None):
+        if self.after is not None:
+            self.widget.after_cancel(self.after)
+            self.after = None
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+
 def checkbox_image(root, fill, edge, mark):
     """Draw an anti-aliased rounded checkbox, with a check mark when mark is a color and a gap before the label."""
     from PIL import Image, ImageDraw, ImageTk

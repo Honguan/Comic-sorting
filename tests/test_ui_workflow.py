@@ -1251,7 +1251,7 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(q.search_count.get(), '顯示 1 / 3 項')
         q.search.set('')
         q.apply_queue_filter()
-        self.assertEqual(q.search_count.get(), '顯示 3 / 3 項')
+        self.assertEqual(q.search_count.get(), '')  # Counts show only while searching.
         self.assertEqual(q.tree.set(str(id(other)), 'status'), '執行中')
 
     def test_selected_translation_range_and_manga_priority(self):
@@ -2416,6 +2416,7 @@ class WorkflowTests(SharedTkTestCase):
                 q.bt_elapsed[name] = 100
                 q.time_labels[name].set('累計 25:01:01')
                 q.show_bt_progress(name)
+            q.show_run_progress(True)
             root.update()
             self.assertIn('00:12:34', q.bt_labels['Text Detection'].get())
             self.assertIn('25:01:01', q.bt_labels['OCR'].get())
@@ -2625,6 +2626,7 @@ class WorkflowTests(SharedTkTestCase):
         self.root.update()
         q, panes = self.app.translation_queue, self.app.panes
         panes.sashpos(0, 300)
+        q.show_run_progress(True)
         self.root.update()
         before = q.tree.winfo_width()
         ratio = panes.sashpos(0) / panes.winfo_width()
@@ -2683,10 +2685,13 @@ class WorkflowTests(SharedTkTestCase):
         q, panes = self.app.translation_queue, self.app.panes
         panes.sashpos(0, 335)
         self.root.update()
-        initial = (panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height())
-        # Stage progress is always shown inline, between the queue list and the footer buttons.
+        # Stage progress appears with the first run, below the queue list and the footer buttons.
         grid = q.bt_bars['OCR'].master
+        self.assertFalse(grid.winfo_ismapped())
+        q.show_run_progress(True)
+        self.root.update()
         self.assertTrue(grid.winfo_ismapped())
+        initial = (panes.sashpos(0), q.tree.winfo_width(), q.tree.winfo_height())
         self.assertTrue(self.app.enqueue_button.winfo_ismapped())
         # One button row, between the queue list and the progress.
         self.assertLess(q.tree.winfo_rooty(), q.history_button.winfo_rooty())
@@ -2708,7 +2713,7 @@ class WorkflowTests(SharedTkTestCase):
         self.app.panes.sashpos(0, 120)
         self.root.update()
         progress_grid = q.bt_bars['OCR'].master
-        self.assertTrue(progress_grid.winfo_ismapped())
+        self.assertFalse(progress_grid.winfo_ismapped())  # Hidden until the first run.
         self.assertTrue(q.tree.winfo_ismapped())
         self.app.set_manga_busy(True)
         q.running, q.started_at = True, 100
@@ -2741,7 +2746,9 @@ class WorkflowTests(SharedTkTestCase):
         self.root.update()
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (900, 700))
         q = self.app.translation_queue
-        self.assertTrue(q.bt_bars['OCR'].master.winfo_ismapped())
+        # A fresh start shows no run bars until something runs.
+        self.assertFalse(q.bt_bars['OCR'].master.winfo_ismapped())
+        self.assertFalse(q.total.winfo_ismapped())
     def test_secondary_actions_add_path_summary_komga_and_ntfy_url(self):
         import translation_queue
         q = self.app.translation_queue
@@ -3390,9 +3397,12 @@ class WorkflowTests(SharedTkTestCase):
 
     def test_settings_moves_hint_hides_and_notifications_save_themselves(self):
         q, n = self.app.translation_queue, self.app.translation_queue.notifications
-        self.assertTrue(self.app.enqueue_hint.cget('text'))
+        self.assertEqual(self.app.enqueue_hint.winfo_manager(), 'pack')
         q.add_paths([self.chapter('Chapter 1')])
-        self.assertEqual(self.app.enqueue_hint.cget('text'), '')
+        self.assertEqual(self.app.enqueue_hint.winfo_manager(), '')
+        q.jobs.clear()
+        q.update_controls()
+        self.assertEqual(self.app.enqueue_hint.winfo_manager(), 'pack')
         # The quota wait belongs to the accounts it governs.
         spinbox = next(w for w in q.controls if w.winfo_class() == 'TSpinbox' and str(w.cget('textvariable'))
                        == str(q.quota_resume_hours))
@@ -3413,3 +3423,33 @@ class WorkflowTests(SharedTkTestCase):
         n.server.set('https://ntfy.example.com')
         entry.event_generate('<FocusOut>')
         self.assertEqual(comic.load_json(self.settings, {})['ntfy_server'], 'https://ntfy.example.com')
+
+    def test_idle_layout_hints_counts_and_indented_steps(self):
+        q, app = self.app.translation_queue, self.app
+        self.root.geometry('1024x780')
+        self.root.deiconify()
+        self.root.update()
+        # Empty library says what to do; the add button sits under the library list.
+        self.assertEqual(app.library_empty.cget('text'), '按「瀏覽」選擇漫畫資料夾')
+        self.assertTrue(app.library_empty.winfo_ismapped())
+        self.assertTrue(str(app.enqueue_button).startswith(str(app.folder_tree.master.master)))
+        # Scrollbars appear only when the list overflows.
+        bars = [w for w in q.tree.master.winfo_children() if w.winfo_class() == 'TScrollbar']
+        self.assertFalse(any(bar.winfo_ismapped() for bar in bars))
+        # Dependent steps are indented under the step that enables them.
+        pad = lambda key: int(self.root.tk.splitlist(q.step_buttons[key].grid_info()['padx'])[0])
+        self.assertEqual(pad('export'), 0)
+        for key in ('webp', 'cleanup', 'remove_series'):
+            self.assertGreater(pad(key), 0)
+        # One account: a short table instead of six empty rows.
+        self.assertEqual(int(q.account_tree.cget('height')), 2)
+        # The total bar names its count once a run starts.
+        q.total.configure(maximum=39)
+        q.set_total(12)
+        self.assertEqual(q.total_text.get(), '12 / 39')
+        q.jobs = [Job(self.chapter('Chapter 1'), 'translate', 'failed', 'x'),
+                  Job(self.chapter('Chapter 2'), 'translate', 'cancelled')]
+        q.update_summary()
+        self.assertNotIn('失敗', q.summary_preview.get())
+        self.assertIn('需處理 2', q.summary_preview.get())
+        self.assertIn('失敗 1', q.summary_tooltip.text())

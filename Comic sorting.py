@@ -105,6 +105,7 @@ class FileAggregatorApp:
         self.root.bind("<Configure>", self.remember_window_size, add="+")
         if self.window_maximized and os.name == "nt":
             self.root.state("zoomed")
+        self.update_library_empty()
         if self.base_path.get() and Path(self.base_path.get()).is_dir():
             self.load_folders()
 
@@ -175,7 +176,9 @@ class FileAggregatorApp:
             self.folder_tree.column(column, width=px(width), stretch=False)
         vertical = ttk.Scrollbar(list_frame, command=self.folder_tree.yview)
         horizontal = ttk.Scrollbar(list_frame, orient="horizontal", command=self.folder_tree.xview)
-        self.folder_tree.configure(yscrollcommand=vertical.set, xscrollcommand=autohide(horizontal))
+        self.folder_tree.configure(yscrollcommand=autohide(vertical), xscrollcommand=autohide(horizontal))
+        self.library_empty = ttk.Label(list_frame, style="Muted.TLabel", justify="center",
+                                       background=ttk.Style(self.root).lookup("Treeview", "fieldbackground"))
         self.folder_tooltip = TreeTooltip(self.folder_tree)
         self.folder_tree.grid(row=0, column=0, sticky="nsew")
         vertical.grid(row=0, column=1, sticky="ns")
@@ -212,24 +215,35 @@ class FileAggregatorApp:
         self.scan_progress = ttk.Progressbar(scan_row, mode="indeterminate")
         self.scan_status_text = tk.StringVar(value="尚未掃描")
         self.scan_status_label = ttk.Label(scan_row, textvariable=self.scan_status_text, wraplength=px(300), style="Muted.TLabel")
-        ttk.Label(scan_row, textvariable=self.selection_text, style="Muted.TLabel").pack(side="right", padx=px(8, 0))
         self.scan_status_label.pack(side="left", fill="x", expand=True)
+        # Adding acts on this list's selection, so the button sits under it.
+        enqueue_row = ttk.Frame(manga_footer)
+        enqueue_row.pack(fill="x", pady=px(4, 0))
+        self.enqueue_button = ttk.Button(enqueue_row, text="加入佇列", style="Accent.TButton",
+                                         command=lambda: self.translation_queue.add_selected())
+        self.enqueue_button.pack(side="right")
+        ttk.Label(enqueue_row, textvariable=self.selection_text, style="Muted.TLabel", width=1).pack(
+            side="left", fill="x", expand=True, padx=px(0, 8))
         self.scan_status_label.bind("<Configure>", lambda event: self.scan_status_label.configure(wraplength=event.width)
                                     if event.width > 100 and not self.pane_zoom.animating else None)
 
 
     def build_enqueue_panel(self, parent):
-        actions = ttk.Frame(parent)
-        actions.pack(fill="x", pady=px(0, 8))
-        self.enqueue_button = ttk.Button(actions, text="加入佇列", style="Accent.TButton",
-                                         command=lambda: self.translation_queue.add_selected())
-        self.enqueue_button.pack(side="right", padx=px(8, 0))
-        self.enqueue_header = ttk.Frame(actions)  # TranslationQueue adds the Options menu.
-        self.enqueue_header.pack(side="right")
-        # TranslationQueue.render clears it once the queue has jobs.
-        self.enqueue_hint = hint = ttk.Label(actions, text=ENQUEUE_HINT, style="Muted.TLabel", width=1, wraplength=px(300))
-        hint.pack(side="left", fill="x", expand=True)
+        # Shown only while the queue is empty; TranslationQueue.update_controls packs and removes it.
+        self.enqueue_hint = hint = ttk.Label(parent, text=ENQUEUE_HINT, style="Muted.TLabel", width=1, wraplength=px(300))
+        hint.pack(fill="x", pady=px(0, 8))
         hint.bind("<Configure>", lambda event: hint.configure(wraplength=event.width) if event.width > 100 else None)
+
+    def update_library_empty(self):
+        """A centered hint over the empty library list saying what to do next."""
+        text = "" if self.folder_tree.get_children() else (
+            "按「瀏覽」選擇漫畫資料夾" if not self.scan_data else
+            "沒有符合搜尋的漫畫" if self.applied_query else "這個資料夾裡沒有漫畫")
+        if text:
+            self.library_empty.configure(text=text)
+            self.library_empty.place(in_=self.folder_tree, relx=.5, rely=.4, anchor="center")
+        else:
+            self.library_empty.place_forget()
 
 
     def series_name(self, series):
@@ -542,6 +556,7 @@ class FileAggregatorApp:
 
         if view:
             self.folder_tree.yview_moveto(view[0])
+        self.update_library_empty()
         self.on_tree_select()
 
     def load_series_children(self, parent):

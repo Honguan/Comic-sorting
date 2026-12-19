@@ -66,6 +66,7 @@ class CodexAccountsPanel:
         self.account_after = (self.root.after(int((min(waits) - now).total_seconds() * 1000) + 1000,
                                               self.render_accounts) if waits else None)
         self.account_tree.delete(*self.account_tree.get_children())
+        self.account_tree.configure(height=min(6, max(2, len(self.accounts))))  # No empty rows for one account.
         for folder, name in self.accounts.items():
             status = ["使用中"] if folder == self.active_account else []
             if not self.usable_account(folder):

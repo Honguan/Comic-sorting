@@ -402,6 +402,7 @@ class ComicSortingTests(unittest.TestCase):
                 os.utime(result.parent, (modified, modified))
             app = comic.FileAggregatorApp.__new__(comic.FileAggregatorApp)
             app.folder_tree = LibraryTree(window, app.load_series_children)
+            app.library_empty = tk.Label(window)
             app.base_path = type("Value", (), {"get": lambda self: str(root)})()
             app.scan_data = None
             app.series_sort, app.series_sort_descending = "updated", True
