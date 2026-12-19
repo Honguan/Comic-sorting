@@ -47,7 +47,7 @@
 | `DETECT_FAILED` | 文字偵測模組執行失敗 |
 | `OCR_FAILED` | OCR 模組執行失敗 |
 | `INPAINT_FAILED` | 修補模組執行失敗 |
-| `PROCESS_CRASH` | 翻譯程序異常終止 |
+| `PROCESS_CRASH` | 翻譯程序異常終止（BallonsTranslator 本身當掉；同一章會自動重試一次，再失敗才記為失敗） |
 | `BT_INSTALL` | BallonsTranslator 安裝路徑或 Python 無效 |
 | `JSON_INVALID` | 設定檔或專案 JSON 無法讀取 |
 | `MANGA_MISSING` | 漫畫資料夾不存在 |

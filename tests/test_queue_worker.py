@@ -593,5 +593,23 @@ class QueueWorkerTests(unittest.TestCase):
         self.assertFalse(any(e[0] == "result" for e in events))
 
 
+    def test_translator_crash_is_retried_once(self):
+        crash = RuntimeError('BallonsTranslator 未成功完成（exit=3221226505）；請查看其 logs')
+        other = RuntimeError('BallonsTranslator 未成功完成（exit=1）；請查看其 logs')
+        for effects, calls, status in (([crash, None], 2, 'done'), ([crash, crash], 2, 'failed'),
+                                       ([other, None], 1, 'failed')):
+            with self.subTest(effects=effects):
+                chapter = self.chapter(f'Chapter {len(effects)}{calls}{status}')
+                events = []
+                with mock.patch('queue_worker.translator_command', return_value=([], self.root, None)), \
+                        mock.patch('queue_worker.bt_adapter.stages', return_value={name: True for name in BT_STAGES}), \
+                        mock.patch('queue_worker.run_translation', side_effect=effects) as translate, \
+                        self.assertLogs('comic_sorting', 'INFO') as logs:
+                    run_jobs([Job(chapter, 'translate')], dict(bt_path='installed', bt_config=''),
+                             str(self.root / 'output'), False, threading.Event(), events.append)
+                self.assertEqual(translate.call_count, calls)
+                self.assertEqual([e[2] for e in events if e[0] == 'status'][-1], status)
+                self.assertEqual(any('job_retry_after_crash' in line for line in logs.output), calls == 2)
+
 if __name__ == "__main__":
     unittest.main()

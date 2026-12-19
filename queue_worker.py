@@ -542,7 +542,16 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
                     if target.is_relative_to(path) or path.is_relative_to(target):
                         raise ValueError("匯出與漫畫路徑不可互相包含")
                 if action == "translate":
-                    outcome = translate_job(job, index, path, settings, session, phase, stop, emit, job_id)
+                    try:
+                        outcome = translate_job(job, index, path, settings, session, phase, stop, emit, job_id)
+                    except Exception as error:
+                        # BT's Qt runtime crashes now and then on a chapter that then translates fine: retry once.
+                        if stop.is_set() or error_info("failed", str(error))[0] != "PROCESS_CRASH":
+                            raise
+                        logger.warning("[%s] job_retry_after_crash error=%s", job_id, redact(str(error)).splitlines()[0])
+                        if session is not None:
+                            session.close()
+                        outcome = translate_job(job, index, path, settings, session, phase, stop, emit, job_id)
                 else:
                     outcome = (True, "", None, None)
             except Exception as error:
