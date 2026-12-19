@@ -1,4 +1,4 @@
-"""Windows 11 Fluent-style light theme drawn with ttk's "clam" engine and 10 pt Microsoft JhengHei UI."""
+"""Notion-style light theme (see DESIGN.md) drawn with ttk's "clam" engine and 10 pt Microsoft JhengHei UI."""
 import tkinter as tk
 from tkinter import font, ttk
 
@@ -105,10 +105,12 @@ def apply_theme(root):
     for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont'):
         named = font.nametofont(name, root=root)
         named.configure(size=10, **({"family": family} if family else {}))
-    background, surface, subtle = "#f3f3f3", "#ffffff", "#f9f9f9"
-    ink, muted, border, strong_border = "#1b1b1b", "#4b4b4b", "#e0e0e0", "#c8c8c8"
-    accent, accent_hover, accent_pressed = "#005fb8", "#196ebf", "#3b83c9"
-    hover, pressed, selected, disabled_bg, disabled_fg = "#f6f6f6", "#ededed", "#dbeaf8", "#f5f5f5", "#a0a0a0"
+    # DESIGN.md colors: surface, canvas, surface-soft; charcoal, slate, hairline, hairline-strong; primary.
+    background, surface, subtle = "#f6f5f4", "#ffffff", "#fafaf9"
+    ink, muted, border, strong_border = "#37352f", "#5d5b54", "#e5e3df", "#c8c4be"
+    accent, accent_hover, accent_pressed = "#5645d4", "#4534b3", "#3a2a99"
+    hover, pressed, selected, disabled_bg, disabled_fg = "#efeeec", "#e8e6e2", "#e6e0f5", "#f0eeec", "#a4a097"
+    accent_disabled = "#e5e3df"
     heading = (font.nametofont("TkDefaultFont", root=root).cget("family"), 10, "bold")
     root.configure(background=background)
     root.option_add("*Toplevel.background", background)
@@ -132,7 +134,7 @@ def apply_theme(root):
                     darkcolor=background, borderwidth=1, relief="solid")
     style.configure("TLabelframe.Label", font=heading, foreground=ink, background=background)
 
-    style.configure("TButton", padding=px(12, 4), background=surface, foreground=ink, bordercolor=strong_border,
+    style.configure("TButton", padding=px(14, 5), background=surface, foreground=ink, bordercolor=strong_border,
                     lightcolor=surface, darkcolor=surface, relief="raised", borderwidth=1, focusthickness=0,
                     anchor="center")
     style.map("TButton",
@@ -144,16 +146,16 @@ def apply_theme(root):
     style.configure("Accent.TButton", background=accent, foreground=surface, bordercolor=accent,
                     lightcolor=accent, darkcolor=accent)
     style.map("Accent.TButton",
-              background=[("disabled", "#c5c5c5"), ("pressed", accent_pressed), ("active", accent_hover)],
-              foreground=[("disabled", surface), ("!disabled", surface)],
-              bordercolor=[("disabled", "#c5c5c5"), ("pressed", accent_pressed), ("active", accent_hover)],
-              lightcolor=[("disabled", "#c5c5c5"), ("pressed", accent_pressed), ("active", accent_hover)],
-              darkcolor=[("disabled", "#c5c5c5"), ("pressed", accent_pressed), ("active", accent_hover)])
+              background=[("disabled", accent_disabled), ("pressed", accent_pressed), ("active", accent_hover)],
+              foreground=[("disabled", "#bbb8b1"), ("!disabled", surface)],
+              bordercolor=[("disabled", accent_disabled), ("pressed", accent_pressed), ("active", accent_hover)],
+              lightcolor=[("disabled", accent_disabled), ("pressed", accent_pressed), ("active", accent_hover)],
+              darkcolor=[("disabled", accent_disabled), ("pressed", accent_pressed), ("active", accent_hover)])
     style.configure("TMenubutton", padding=px(8, 3), width=0, background=background, bordercolor=background,
                     lightcolor=background, darkcolor=background, arrowcolor=muted, relief="flat")
-    style.map("TMenubutton", background=[("disabled", background), ("pressed", pressed), ("active", "#e9e9e9")],
-              bordercolor=[("active", "#e9e9e9")], lightcolor=[("active", "#e9e9e9")],
-              darkcolor=[("active", "#e9e9e9")], arrowcolor=[("disabled", disabled_fg)])
+    style.map("TMenubutton", background=[("disabled", background), ("pressed", pressed), ("active", pressed)],
+              bordercolor=[("active", pressed)], lightcolor=[("active", pressed)],
+              darkcolor=[("active", pressed)], arrowcolor=[("disabled", disabled_fg)])
 
     for name in ("TEntry", "TCombobox", "TSpinbox"):
         style.configure(name, padding=px(6, 3), fieldbackground=surface, bordercolor=strong_border,
@@ -163,9 +165,9 @@ def apply_theme(root):
     # clam marks a checked box with a cross on Tk 8.6, so the indicator uses drawn check-mark images instead.
     if "Check.indicator" not in style.element_names():  # Elements live per interpreter; a second window reuses it.
         boxes = {name: checkbox_image(root, fill, edge, mark) for name, (fill, edge, mark) in {
-            "off": (surface, "#8a8a8a", None), "hover": ("#eeeeee", "#6e6e6e", None),
+            "off": (surface, "#a4a097", None), "hover": (hover, "#787671", None),
             "on": (accent, accent, surface), "on_hover": (accent_hover, accent_hover, surface),
-            "off_disabled": (disabled_bg, "#cfcfcf", None), "on_disabled": ("#c5c5c5", "#c5c5c5", surface)}.items()}
+            "off_disabled": (disabled_bg, border, None), "on_disabled": (strong_border, strong_border, surface)}.items()}
         root.nametowidget(".")._checkbox_images = boxes  # Tk keeps only a name; Python must hold the images.
         style.element_create("Check.indicator", "image", boxes["off"],
                              ("disabled", "selected", boxes["on_disabled"]), ("disabled", boxes["off_disabled"]),
@@ -178,7 +180,7 @@ def apply_theme(root):
     style.configure("TCheckbutton", padding=px(2, 2))
     style.map("TCheckbutton", background=[("active", background)])
     style.configure("TRadiobutton", indicatorsize=px(14), indicatorbackground=surface, indicatorforeground=accent,
-                    upperbordercolor="#8a8a8a", lowerbordercolor="#8a8a8a")
+                    upperbordercolor="#a4a097", lowerbordercolor="#a4a097")
     style.map("TRadiobutton", upperbordercolor=[("selected", accent)], lowerbordercolor=[("selected", accent)],
               background=[("active", background)])
 
@@ -187,7 +189,7 @@ def apply_theme(root):
     style.configure("TNotebook.Tab", padding=px(16, 5), background=background, foreground=muted,
                     bordercolor=background, lightcolor=background, darkcolor=background)
     style.map("TNotebook.Tab",
-              background=[("selected", subtle), ("active", "#e9e9e9")],
+              background=[("selected", subtle), ("active", pressed)],
               foreground=[("selected", ink), ("active", ink)],
               bordercolor=[("selected", border)], lightcolor=[("selected", accent)],
               expand=[("selected", (0, 0, 0, 0))])
@@ -202,11 +204,11 @@ def apply_theme(root):
     style.configure("Treeitem.indicator", foreground=muted)
 
     for orient in ("Vertical", "Horizontal"):
-        style.configure(f"{orient}.TScrollbar", background="#d6d6d6", troughcolor=subtle,
-                        bordercolor=subtle, lightcolor="#d6d6d6", darkcolor="#d6d6d6",
+        style.configure(f"{orient}.TScrollbar", background="#d4d1cb", troughcolor=subtle,
+                        bordercolor=subtle, lightcolor="#d4d1cb", darkcolor="#d4d1cb",
                         arrowcolor=muted, gripcount=0, relief="flat", arrowsize=px(12))
-        style.map(f"{orient}.TScrollbar", background=[("active", "#a8a8a8")],
-                  lightcolor=[("active", "#a8a8a8")], darkcolor=[("active", "#a8a8a8")])
-    style.configure("TProgressbar", background=accent, troughcolor="#e6e6e6", bordercolor="#e6e6e6",
+        style.map(f"{orient}.TScrollbar", background=[("active", "#a4a097")],
+                  lightcolor=[("active", "#a4a097")], darkcolor=[("active", "#a4a097")])
+    style.configure("TProgressbar", background=accent, troughcolor="#ede9e4", bordercolor="#ede9e4",
                     lightcolor=accent, darkcolor=accent, thickness=px(6))
     style.configure("Sash", sashthickness=px(6), gripcount=0, background=background)
