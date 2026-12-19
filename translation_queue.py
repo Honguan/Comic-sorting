@@ -573,6 +573,9 @@ class TranslationQueue(CodexAccountsPanel):
         if index in self.notified_jobs or job.status not in ('done', 'done_warning', 'failed'):
             return
         self.notified_jobs.add(index)
+        code, reason = error_info(job.status, job.error)
+        if code in ('LLM_QUOTA', 'LLM_AUTH'):
+            return  # The run summary names the account and when the queue continues.
         record = self.history_run['jobs'][index]
         name = f'{job.path.parent.name} / {job.path.name}'
         title, tag = {'done': ('完成', 'white_check_mark'), 'done_warning': ('完成（有異常）', 'warning'),
@@ -582,32 +585,36 @@ class TranslationQueue(CodexAccountsPanel):
         if isinstance(pages, int):
             facts.append(f'{pages} 頁')
         lines = ['｜'.join(facts)]
-        code, reason = error_info(job.status, job.error)
         if code:
             lines.append(reason)
-        lines.append('完成於 ' + clock_text(record.get('finished_at')))
         failed = job.status != 'done'
         self.notifications.send('failed' if failed else 'success', f'{title}：{name}',
                                 '\n'.join(lines), 4 if failed else 3, (tag,))
 
-    def notify_run(self):
+    def notify_run(self, account=None, resumes=False):
+        """One summary per run; `account` is the quota/login outcome, which then becomes the title."""
         record = self.history_run
         if record is None or record['id'] == self.notified_run:
             return
         self.notified_run = record['id']
         jobs = self.active_jobs
         counts = {status: sum(job.status == status for job in jobs) for status in STATUSES}
+        counts['left'] = counts['pending'] + counts['prepared']  # Both still run on the next start.
         done = counts['done'] + counts['done_warning']
-        title, tag = {'done': (f'佇列完成：{done}/{len(jobs)} 項', 'tada'),
-                      'done_warning': (f'佇列結束：{done}/{len(jobs)} 項完成，需查看', 'warning'),
-                      'cancelled': (f'佇列已停止：{done}/{len(jobs)} 項完成', 'stop_sign'),
+        title, tag = {'done': (f'佇列完成：{done} 項', 'tada'),
+                      'done_warning': (f'佇列結束：完成 {done} 項，需查看', 'warning'),
+                      'cancelled': (f'佇列已停止：本次完成 {done} 項', 'stop_sign'),
                       'failed': ('佇列異常中止', 'x')}.get(record['status'], (STATUSES[record['status']], 'warning'))
+        if account:
+            title, tag = account, 'hourglass' if resumes else 'key'
         labels = (('done', '完成'), ('done_warning', '異常'), ('failed', '失敗'), ('blocked', '略過'),
-                  ('cancelled', '停止'), ('pending', '未執行'))
-        lines = ['｜'.join(f'{label} {counts[key]}' for key, label in labels if counts[key]) or '沒有執行任何項目',
+                  ('cancelled', '停止'), ('left', '剩餘'))
+        lines = ['｜'.join(f'{label} {counts[key]:,}' for key, label in labels if counts[key]) or '沒有執行任何項目',
                  '{0} – {1}｜耗時 {2}'.format(clock_text(record['started_at']), clock_text(record.get('finished_at')),
                                             elapsed_text(record.get('elapsed_seconds')))]
-        problems = [job for job in jobs if job.status in ('failed', 'done_warning', 'blocked')]
+        # Quota and login stops are already the title.
+        problems = [job for job in jobs if job.status in ('failed', 'done_warning', 'blocked')
+                    and error_info(job.status, job.error)[0] not in ('LLM_QUOTA', 'LLM_AUTH')]
         for job in problems[:5]:
             reason = error_info(job.status, job.error)[1]
             lines.append(f'• {job.path.parent.name} / {job.path.name}' + (f'：{reason}' if reason else ''))
@@ -615,7 +622,8 @@ class TranslationQueue(CodexAccountsPanel):
             lines.append(f'…另有 {len(problems) - 5} 項，詳見歷史紀錄')
         if self.history_save_failed:
             lines.append('歷史紀錄儲存失敗')
-        self.notifications.send('done', title, '\n'.join(lines), 3 if record['status'] == 'done' else 4, (tag,))
+        urgent = problems or record['status'] == 'failed' or (account and not resumes)
+        self.notifications.send('done', title, '\n'.join(lines), 4 if urgent else 3, (tag,))
 
     def reset_bt_progress(self, total=None, enabled=None, names=None):
         for name in BT_STAGES if names is None else names:
@@ -1606,7 +1614,6 @@ class TranslationQueue(CodexAccountsPanel):
             if self.history_run is not None:
                 self.history_run['status'] = outcome
                 self.save_history()
-                self.notify_run()
             if outcome == 'cancelled':
                 # A manual stop interrupts work, it does not fail it: the next start picks these up again.
                 for job in self.active_jobs:
@@ -1654,6 +1661,7 @@ class TranslationQueue(CodexAccountsPanel):
             logger.info("queue_account_resume_scheduled auth=%s hours=%s switched=%s due=%s", bool(auth), hours,
                         switched, due.isoformat(timespec="minutes"))
         self.label.set(message)
+        self.notify_run(message if quota or auth else None, switched or bool(quota and not auth and hours))
         self.app.save_settings()
         if self.app.base_path.get():
             self.app.refresh_series({job.path.parent for job in self.active_jobs})

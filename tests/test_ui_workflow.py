@@ -298,9 +298,11 @@ class WorkflowTests(SharedTkTestCase):
             q.quota_resume_hours.set(hours)
             q.active_jobs = (quota, waiting, done)
             q.running = True
-            with mock.patch.object(self.app, 'refresh_series'):
+            with mock.patch.object(self.app, 'refresh_series'), mock.patch.object(q, 'notify_run') as notify:
                 q.finish_run()
             self.assertEqual(len(q.scheduler.entries), expected)
+            # The ntfy summary carries the account outcome as its title, and whether the queue continues.
+            notify.assert_called_once_with(q.label.get(), bool(expected))
         entry = q.scheduler.entries[0]
         self.assertEqual([job for job, _ in entry['jobs']], [quota, waiting])
         self.assertEqual(quota.status, 'pending')
@@ -1875,11 +1877,21 @@ class WorkflowTests(SharedTkTestCase):
             self.assertIn('滿載', failure[2])
             self.assertIn('耗時 00:00:15', success[2])
             self.assertEqual((failure[4], success[4]), (('x',), ('white_check_mark',)))
-            self.assertEqual(total[1], '佇列結束：1/2 項完成，需查看')
+            self.assertEqual(total[1], '佇列結束：完成 1 項，需查看')
             self.assertEqual(total[2].splitlines()[0], '完成 1｜失敗 1')  # Zero counts are left out.
             self.assertIn('耗時 00:00:30', total[2])
             self.assertIn('• Series / Chapter 1：', total[2])
             self.assertEqual(total[4], ('warning',))
+            # A quota stop: no per-chapter notice, the summary title says when the queue continues.
+            q.active_jobs[0].error = 'Codex turn failed: You have hit your usage limit'
+            send.reset_mock()
+            q.notified_jobs.discard(0)
+            q.notify_job(0)
+            q.notified_run = None
+            q.notify_run('額度用完，已排程 09-15 06:00 自動續跑', True)
+            (event, title, body, priority, tags), = [call.args for call in send.call_args_list]
+            self.assertEqual((event, title, priority, tags), ('done', '額度用完，已排程 09-15 06:00 自動續跑', 3, ('hourglass',)))
+            self.assertNotIn('Chapter 1', body)
             self.assertFalse(q.running)
             self.assertFalse(q.stop.is_set())
 
