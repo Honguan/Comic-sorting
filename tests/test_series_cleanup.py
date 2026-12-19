@@ -134,7 +134,8 @@ class SeriesCleanupTests(unittest.TestCase):
         self.assertEqual(uploads[-1], ('lib/Series/Chapter 1.cbz', b'PK'))
         self.assertFalse(archive.exists() or (chapter / 'result/1.png').exists() or (chapter / 'mask/1.png').exists())
         self.assertEqual((chapter / '1.png').read_bytes(), b'source')
-        self.assertTrue((self.output / '.comic-sorting-state.json').is_file())
+        from comic_core import load_export_state
+        self.assertTrue(load_export_state(self.output, strict=True))  # the export record was saved
 
     def test_queue_clears_result_and_recycles_finished_series(self):
         self.export(self.chapters[0])

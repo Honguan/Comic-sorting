@@ -13,7 +13,7 @@ import uuid
 from app_logging import logger, log_path, redact
 
 from comic_core import (chapter_export_verified, clear_work_folders, remove_completed_series, duplicate_stems, broken_images,
-                        export_chapter, image_files, load_json, save_json, translation_status, translations_complete)
+                        export_chapter, image_files, load_export_state, save_export_record, translation_status, translations_complete)
 from queue_errors import error_info
 from queue_markers import (invalidate_prepared, invalidate_translated, mark_prepared, mark_translated,
                            prepared, translated)
@@ -66,7 +66,7 @@ def action_for(path, komga_root, picked=False, state=None):
         return "export"
     if not picked and str(komga_root).strip():
         try:
-            chapter_export_verified(path, komga_root, load_json(Path(komga_root) / ".comic-sorting-state.json", {})
+            chapter_export_verified(path, komga_root, load_export_state(komga_root)
                                     if state is None else state)
             return "export"
         except (OSError, ValueError):
@@ -362,10 +362,9 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
         target = Path(output).resolve()
         if target.is_relative_to(path) or path.is_relative_to(target):
             raise ValueError("匯出與漫畫路徑不可互相包含")
-        state_file = target / ".comic-sorting-state.json"
-        # Parallel chapters share this file: an unlocked read-modify-write drops another chapter's record.
+        # Parallel chapters share this record: an unlocked read-modify-write drops another chapter's record.
         with EXPORT_STATE_LOCK:
-            state = load_json(state_file, {}, strict=True)
+            state = load_export_state(target, strict=True)
             if action == "export" and translation_status(path)[0] != "可匯出":
                 # Result was cleaned after an earlier export: nothing to rebuild or upload.
                 chapter_export_verified(path, target, state)
@@ -376,7 +375,7 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
                 export_action, archive = export_chapter(
                     path.parent, path, target, state, skip, webp=settings.get("export_webp", False),
                     progress=export_progress and (lambda count, total: export_progress(count, total, path.name)))
-                save_json(state_file, state)
+                save_export_record(target, state, f"{path.parent.name}/{path.name}")
                 result_path = archive
                 logger.info("[%s] export_%s output=%s", job_id, export_action, archive)
                 emit(("stage", "匯出", 100, path.name))

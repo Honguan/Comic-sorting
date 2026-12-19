@@ -530,7 +530,8 @@ class QueueWorkerTests(unittest.TestCase):
                 thread.start()
             for thread in threads:
                 thread.join()
-        state = json.loads((output / '.comic-sorting-state.json').read_text(encoding='utf-8'))
+        from comic_core import load_export_state
+        state = load_export_state(output, strict=True)
         self.assertEqual(sorted(state), ['漫畫/Chapter 1', '漫畫/Chapter 2'])
 
     def test_empty_or_html_sources_fail_before_starting_translator(self):
@@ -553,7 +554,7 @@ class QueueWorkerTests(unittest.TestCase):
         chapter = self.chapter()
         output = self.root / "output"
         events = []
-        with mock.patch("queue_worker.save_json", side_effect=OSError("state write failed")) as save:
+        with mock.patch("queue_worker.save_export_record", side_effect=OSError("state write failed")) as save:
             run_jobs((Job(chapter, "export"), Job(chapter, "cleanup")), {"bt_cleanup": True},
                      str(output), False, threading.Event(), events.append)
         save.assert_called_once()
@@ -578,7 +579,7 @@ class QueueWorkerTests(unittest.TestCase):
             if event[0] == "stage" and event[2] > 0:
                 stop.set()
 
-        with mock.patch("queue_worker.save_json") as save:
+        with mock.patch("queue_worker.save_export_record") as save:
             run_jobs(jobs, {"bt_cleanup": True}, str(output), False, stop, emit)
         save.assert_not_called()
         self.assertTrue(stop.is_set())

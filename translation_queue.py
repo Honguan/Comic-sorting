@@ -1,5 +1,6 @@
 """Queue controls; background work lives in queue_worker and filesystem work in comic_core."""
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 from datetime import datetime, timedelta
 import math
@@ -18,7 +19,8 @@ from queue_worker import BT_STAGES, Job, translator_command
 from queue_parallel import run_queue
 from app_logging import logger, log_path, redact
 from ui_theme import SEARCH_DELAY, TreeTooltip, autohide, px, restart_after
-from comic_core import FOLDER_KINDS, folder_kind, image_files, image_count, load_json, save_json
+from comic_core import (FOLDER_KINDS, folder_kind, image_files, image_count, load_export_state,
+                        save_export_state)
 from queue_history import HistoryWindow, elapsed_text, save_run
 from queue_errors import error_info, error_summary
 from ntfy_notifications import NtfyNotifications
@@ -57,6 +59,17 @@ def run_outcome(statuses, stopped, failure):
         return 'cancelled', "佇列已停止"
     clean = all(status in ('done', 'prepared', 'skipped') for status in statuses)
     return ('done' if clean else 'done_warning'), "佇列結束，請查看各項狀態"
+
+
+@lru_cache(maxsize=None)
+def group_keys(path):
+    """(library root, series, root name, folder kind) of a chapter; a redraw needs them for every job.
+
+    String operations: Path.parent costs ~10 µs, too much for 14,000 jobs at startup."""
+    chapter = str(path)
+    series = os.path.dirname(chapter)
+    root = os.path.dirname(series)
+    return root, series, os.path.basename(root), folder_kind(os.path.basename(chapter))
 
 
 class TranslationQueue(CodexAccountsPanel):
@@ -240,12 +253,13 @@ class TranslationQueue(CodexAccountsPanel):
         ttk.Label(search_row, text="搜尋").pack(side="left", padx=px(0, 6))
         self.search = tk.StringVar()
         self.search_after = None
+        # Packed first on the right, so a narrow pane shrinks the entry instead of cutting the count.
+        self.search_count = tk.StringVar()
+        ttk.Label(search_row, textvariable=self.search_count).pack(side="right")
+        ttk.Button(search_row, text="清除", width=0, command=lambda: self.search.set("")).pack(side="right", padx=px(4))
         self.search_entry = ttk.Entry(search_row, textvariable=self.search)
         self.search_entry.pack(side="left", fill="x", expand=True)
         self.search_entry.configure(width=8)
-        ttk.Button(search_row, text="清除", width=0, command=lambda: self.search.set("")).pack(side="left", padx=px(4))
-        self.search_count = tk.StringVar()
-        ttk.Label(search_row, textvariable=self.search_count).pack(side="left")
 
     def build_queue_tree(self, box):
         """The queue table, its selection details and its right-click menu; returns the copy-paths command."""
@@ -816,13 +830,13 @@ class TranslationQueue(CodexAccountsPanel):
         keys = {j.path for j in self.jobs}
         self.count_cache = {key: value for key, value in self.count_cache.items() if key in keys}
         # Each parent once per job: 14,000 jobs spent over a second just building parent paths.
-        parents = {id(job): (job.path.parent, job.path.parent.parent) for job in self.jobs}
-        single_root = len({roots for _, roots in parents.values()}) == 1
+        single_root = len({group_keys(job.path)[0] for job in self.jobs}) == 1
         query = self.search.get().strip().replace("\\", "/").casefold()
         visible = 0
         groups = set()
-        kinds = {}
         self.visible_items = set()  # Rows render inserted; only render adds or removes rows.
+        self.row_pages = {}  # Page text each row shows, so a count refresh only touches rows that change.
+        insert = self.tree.tk.call
         for index, job in enumerate(self.jobs, 1):
             item = str(id(job))
             if job.action == "translate" and job.status in READY:
@@ -830,23 +844,25 @@ class TranslationQueue(CodexAccountsPanel):
             if query and query not in str(job.path).replace("\\", "/").casefold():
                 continue
             visible += 1
-            parent, path = parents[id(job)]
-            root = "path:" + str(path)
-            series = "series:" + str(parent)
+            root_key, series_key, root_name, kind = group_keys(job.path)
+            root = "path:" + root_key
+            series = "series:" + series_key
             if root not in groups:
                 groups.add(root)
-                self.tree.insert("", "end", iid=root, text=(path.name or str(path)) if single_root else str(path),
+                self.tree.insert("", "end", iid=root, text=(root_name or root_key) if single_root else root_key,
                                  open=bool(query) or open_groups.get(root, single_root))
             if series not in groups:
                 groups.add(series)
-                self.tree.insert(root, "end", iid=series, text=parent.name, open=bool(query) or open_groups.get(series, False))
+                self.tree.insert(root, "end", iid=series, text=os.path.basename(series_key),
+                                 open=bool(query) or open_groups.get(series, False))
             self.visible_items.add(item)
-            name = job.path.name
-            if name not in kinds:
-                kinds[name] = FOLDER_KINDS[folder_kind(name)]
-            self.tree.insert(series, "end", iid=item, text=f"{index}. {name}", tags=(job.status,),
-                             values=(kinds[name], ACTIONS[job.action], "" if job.action == "translate" else "—", STATUSES[job.status],
-                                     error_summary(job.status, job.error)))
+            pages = "—"
+            if job.action == "translate":
+                pages = self.row_pages[item] = self.page_text(job.path)
+            # Straight to Tk: ttk's Python-side option formatting took a third of a 14,000-row redraw.
+            insert(self.tree, "insert", series, "end", "-id", item, "-text", f"{index}. {job.path.name}",
+                   "-tags", (job.status,), "-values", (FOLDER_KINDS[kind], ACTIONS[job.action],
+                   pages, STATUSES[job.status], error_summary(job.status, job.error)))
         # One call: each selection change queues a <<TreeviewSelect>> that reruns update_controls.
         restored = [item for item in selected if self.tree.exists(item)]
         if restored:
@@ -855,7 +871,7 @@ class TranslationQueue(CodexAccountsPanel):
             self.tree.focus(focus)
         if view:
             self.tree.yview_moveto(view[0])
-        self.search_count.set("顯示 {0} / {1} 項".format(visible, len(self.jobs)))
+        self.search_count.set("顯示 {0:,} / {1:,} 項".format(visible, len(self.jobs)))
         self.update_group_counts()
         self.update_summary()
         self.count_pages()
@@ -908,6 +924,10 @@ class TranslationQueue(CodexAccountsPanel):
         self.update_selection_details()
         self.count_pages()
 
+    def page_text(self, path):
+        count = self.count_cache.get(path)
+        return "{0} 頁".format(f"{count:,}") if count is not None else "計數中" if path not in self.count_cache else "無法計數"
+
     def update_group_counts(self):
         groups = {}
         for job in self.jobs:
@@ -915,18 +935,19 @@ class TranslationQueue(CodexAccountsPanel):
             if item not in self.visible_items:
                 continue
             key = job.path
-            count = self.count_cache.get(key)
             if job.action == "translate":
-                pages = "{0} 頁".format(f"{count:,}") if count is not None else "計數中" if key not in self.count_cache else "無法計數"
-                self.tree.set(item, "pages", pages)
-            parent = job.path.parent
-            for group in ("path:" + str(parent.parent), "series:" + str(parent)):
-                paths, keys = groups.setdefault(group, (set(), set()))
-                paths.add(job.path)
+                pages = self.page_text(key)
+                if self.row_pages.get(item) != pages:
+                    self.row_pages[item] = pages
+                    self.tree.set(item, "pages", pages)
+            root_key, series_key, _, kind = group_keys(job.path)
+            for group in ("path:" + root_key, "series:" + series_key):
+                paths, keys = groups.setdefault(group, ({}, set()))
+                paths[job.path] = kind
                 if job.action == "translate":
                     keys.add(key)
         for group, (paths, keys) in groups.items():
-            merged = sum(folder_kind(path.name) == "merged" for path in paths)
+            merged = sum(kind == "merged" for kind in paths.values())
             self.tree.set(group, "kind", "{0} 單一｜{1} 整合".format(len(paths) - merged, merged))
             counts = [self.count_cache.get(key) for key in keys]
             text = "{0} 頁".format(f"{sum(count for count in counts if count is not None):,}") if keys else "—"
@@ -1010,8 +1031,7 @@ class TranslationQueue(CodexAccountsPanel):
         picked = {Path(path).resolve() for path in picked}
         komga = self.app.komga_path.get()
         # Read once: the 6 MB export record took 60 ms a chapter when each chapter read it again.
-        state = (load_json(Path(komga) / ".comic-sorting-state.json", {})
-                 if action is None and str(komga).strip() else {})
+        state = load_export_state(komga) if action is None and str(komga).strip() else {}
         jobs = {(job.path, job.action): job for job in self.jobs}
         added = set()
         for path in paths:
@@ -1157,17 +1177,16 @@ class TranslationQueue(CodexAccountsPanel):
         output = self.app.komga_path.get().strip()
         if not targets or not output:
             return self.retry()
-        state_file = Path(output) / ".comic-sorting-state.json"
         try:
-            state = load_json(state_file, {}, strict=True)
+            state = load_export_state(output, strict=True)
             for job in targets:
                 record = state.get(f"{job.path.parent.name}/{job.path.name}")
                 if isinstance(record, dict):
                     # Cleared result images are verified by originalFingerprint, which stays.
                     record.pop("fingerprint", None)
-            save_json(state_file, state)
+            save_export_state(output, state)
         except (OSError, ValueError) as error:
-            messagebox.showerror("強制重新匯出", f"{state_file}\n{error}")
+            messagebox.showerror("強制重新匯出", f"{output}\n{error}")
             return
         self.retry()
 
@@ -1427,7 +1446,8 @@ class TranslationQueue(CodexAccountsPanel):
             self.tree.set(str(id(job)), "status", (("前處理中" if phase == "prepare" else "翻譯中")
                 if phase and job.status == "running" else STATUSES[job.status]))
         code, reason = error_info(job.status, job.error)
-        if code:
+        # The worker already logs failed, cancelled and blocked jobs (job_failed / job_blocked), with the traceback.
+        if code and job.status not in ("failed", "cancelled", "blocked"):
             logger.warning("queue_status path=%s error_code=%s reason=%s", job.path, code, reason)
         if visible:
             self.tree.set(str(id(job)), "error_reason", reason)

@@ -287,7 +287,7 @@ def clear_work_folders(root, komga_root=None, include_result=False):
             if matched:
                 directory_names.remove(name)
     try:
-        state = load_json(Path(komga_root) / ".comic-sorting-state.json", {}, strict=True) if komga_root else {}
+        state = load_export_state(komga_root, strict=True) if komga_root else {}
     except (OSError, ValueError) as error:
         return len(targets), 0, [str(error)]
     checked = {}
@@ -380,7 +380,7 @@ def chapter_export_verified(chapter, komga_root, state):
 def remove_completed_series(series, komga_root, root):
     """Recycle a series folder only when every chapter in it has a verified export."""
     series = Path(series)
-    state = load_json(Path(komga_root) / ".comic-sorting-state.json", {}, strict=True)
+    state = load_export_state(komga_root, strict=True)
     if image_files(series):
         raise ValueError("作品資料夾內有不屬於章節的圖片，保留作品")
     chapters = []
@@ -535,6 +535,55 @@ def save_json(path, data):
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+
+
+STATE_FILE = ".comic-sorting-state.json"
+STATE_JOURNAL = ".comic-sorting-state.journal.jsonl"
+JOURNAL_LIMIT = 1 << 20  # Bytes of journal before it is folded back into the state file.
+
+
+def load_export_state(komga_root, strict=False):
+    """The Komga export record: the state file plus the chapter records appended after it."""
+    root = Path(komga_root)
+    state = load_json(root / STATE_FILE, {}, strict=strict)
+    try:
+        lines = (root / STATE_JOURNAL).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return state
+    except (OSError, ValueError):
+        if strict:
+            raise ValueError("無法讀取匯出紀錄：{0}。請檢查權限與內容；原檔未變更。".format(root / STATE_JOURNAL)) from None
+        return state
+    for line in lines:
+        try:
+            key, record = json.loads(line)
+        except (ValueError, TypeError):
+            continue  # Blank, or torn by a crash mid-write: the records around it still count.
+        if isinstance(record, dict):
+            state[key] = record
+        else:
+            state.pop(key, None)
+    return state
+
+
+def save_export_state(komga_root, state):
+    """Write the whole record and drop the journal it now contains."""
+    save_json(Path(komga_root) / STATE_FILE, state)
+    (Path(komga_root) / STATE_JOURNAL).unlink(missing_ok=True)
+
+
+def save_export_record(komga_root, state, key):
+    """Append one chapter's record: rewriting the whole 7 MB record took a second per exported chapter."""
+    journal = Path(komga_root) / STATE_JOURNAL
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    with open(journal, "a", encoding="utf-8") as file:
+        # A leading newline keeps a line torn by a crash from swallowing this record.
+        file.write("\n" + json.dumps([key, state.get(key)], ensure_ascii=False))
+        file.flush()
+        os.fsync(file.fileno())
+        size = file.tell()
+    if size > JOURNAL_LIMIT:
+        save_export_state(komga_root, state)
 
 
 def export_chapter(series_path, chapter_path, komga_root, state, skip_unchanged=True,

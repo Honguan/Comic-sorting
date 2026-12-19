@@ -151,7 +151,7 @@ BallonsTranslator、模型和翻譯服務要自己另外準備。介面只有繁
 | 設定、佇列與偏好 | EXE 同資料夾的 `comic-sorting.settings.json` |
 | 歷史紀錄 | EXE 同資料夾的 `comic-sorting.history.sqlite3` |
 | 日誌 | EXE 同資料夾的 `logs/comic-sorting.log` |
-| Komga 匯出紀錄 | `<Komga 資料夾>/.comic-sorting-state.json` |
+| Komga 匯出紀錄 | `<Komga 資料夾>/.comic-sorting-state.json`，加上之後各章附加的 `.comic-sorting-state.journal.jsonl`（超過 1 MB 會併回主檔）。兩個檔要一起備份。 |
 
 - 搬移程式時，設定和歷史要一起搬。
 - 同一個設定檔只能開一個程式，重複開會叫出已開的視窗。更新後請先關掉所有舊版，舊版沒有這個保護。不同安裝資料夾仍可以各開一個，但不要同時處理同一批漫畫或同一個匯出資料夾。

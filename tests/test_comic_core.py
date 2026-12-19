@@ -277,5 +277,30 @@ class CleanupJunctionTests(unittest.TestCase):
                 self.assertEqual(sentinel.read_bytes(), b"keep")
 
 
+class ExportStateJournalTests(unittest.TestCase):
+    def test_records_append_survive_a_torn_line_and_fold_back(self):
+        import comic_core
+        from comic_core import STATE_FILE, STATE_JOURNAL, load_export_state, save_export_record
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            save_json(root / STATE_FILE, {"A/1": {"fingerprint": "old"}, "A/2": {"fingerprint": "keep"}})
+            state = load_export_state(root, strict=True)
+            state["A/1"] = {"fingerprint": "new"}
+            save_export_record(root, state, "A/1")
+            with open(root / STATE_JOURNAL, "a", encoding="utf-8") as file:
+                file.write('\n["A/3", {"finger')  # A crash in the middle of a write.
+            state["A/4"] = {"fingerprint": "after crash"}
+            save_export_record(root, state, "A/4")
+            # The state file itself was not rewritten; the journal carries the changes.
+            self.assertEqual(load_json(root / STATE_FILE, {})["A/1"], {"fingerprint": "old"})
+            self.assertEqual(load_export_state(root, strict=True), {
+                "A/1": {"fingerprint": "new"}, "A/2": {"fingerprint": "keep"}, "A/4": {"fingerprint": "after crash"}})
+            with mock.patch.object(comic_core, "JOURNAL_LIMIT", 0):
+                state["A/5"] = {"fingerprint": "fold"}
+                save_export_record(root, state, "A/5")
+            self.assertFalse((root / STATE_JOURNAL).exists())
+            self.assertEqual(load_json(root / STATE_FILE, {}), state)
+
+
 if __name__ == "__main__":
     unittest.main()

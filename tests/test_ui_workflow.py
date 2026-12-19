@@ -1086,7 +1086,7 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(action_for(exported, ''), 'translate')  # no Komga record to prove the export
         self.assertEqual(action_for(exported, str(output), picked=True), 'translate')
         self.assertEqual(action_for(translated, str(output), picked=True), 'export')
-        with mock.patch('queue_worker.load_json') as reread:  # The export record is read once per call.
+        with mock.patch('queue_worker.load_export_state') as reread:  # The export record is read once per call.
             q.add_paths([fresh, translated, exported])
             q.add_paths([fresh, translated])  # Already queued: the same jobs, not new ones.
         reread.assert_not_called()
