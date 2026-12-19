@@ -278,9 +278,13 @@ class PhaseTests(unittest.TestCase):
                 (path / 'result').mkdir(exist_ok=True)
                 (path / 'result/[1].png').write_bytes(b'translated')
         with patch('queue_worker.TranslationSession', side_effect=lambda *a: Mock()):
-            self.run_mode('parallel', execute)
+            events = self.run_mode('parallel', execute)
         self.assertNotIn(('prepare', 'Chapter 1'), calls)
         self.assertIn(('translate', 'Chapter 1'), calls)
+        prepare = [e[2][1:3] for e in events if e[0] == 'phase_event' and e[1] == 'prepare' and e[2][0] == 'status']
+        # Released without a running status, so none of the per-job checkpoints ran.
+        self.assertEqual([s for s in prepare if s[0] == 0], [(0, 'prepared')])
+        self.assertIn((1, 'running'), prepare)
 
     def test_parallel_failed_preprocessing_is_not_translated(self):
         calls = []

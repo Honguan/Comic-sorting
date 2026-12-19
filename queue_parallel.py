@@ -3,6 +3,8 @@ from datetime import datetime
 import threading
 import time
 
+from comic_core import image_files
+from queue_markers import prepared
 from queue_phases import run_phased_jobs
 from queue_worker import run_jobs
 
@@ -112,6 +114,20 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                 return False
             return not (delay > 0 and stop.wait(delay)) and result
 
+        def before_prepare(index):
+            go = before(index)
+            path = jobs[index].path
+            if go is True and prepared(path, image_files(path)):
+                # Restarts revisit thousands of prepared chapters; skip the run and its two checkpoints.
+                with lock:
+                    states[index] = 'prepared'
+                    ready[index].set()
+                    active[key] = False
+                    update_pause()
+                emit(('phase_event', phase, ('status', index, 'prepared', '')))
+                return False
+            return go
+
         def persist():
             if checkpoint is not None and not checkpoint():
                 stop.set()
@@ -163,7 +179,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
             run_phased_jobs(jobs, dict(settings, bt_workflow=phase, bt_account_dir=accounts[slot % len(accounts)]),
                             output, skip, stop,
                             forward, checkpoint=persist, blocked_jobs=blocked_jobs,
-                            before_job=before)
+                            before_job=before_prepare if phase == 'prepare' else before)
         except Exception as error:
             stop.set()
             from app_logging import logger
