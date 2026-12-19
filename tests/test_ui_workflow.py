@@ -776,8 +776,12 @@ class WorkflowTests(SharedTkTestCase):
                     ask.assert_not_called()
         q.running = True
         q.update_controls()
-        self.assertEqual(str(q.workflow_choice.cget("state")), "disabled")
+        q.sync_menu(q.workflow_menu)
+        self.assertEqual([q.workflow_menu.entrycget(i, "state") for i in range(3)], ["disabled"] * 3)
+        self.assertEqual(q.workflow_menu.entrycget("排程啟動…", "state"), "normal")
         q.running = False
+        q.sync_menu(q.workflow_menu)
+        self.assertEqual([q.workflow_menu.entrycget(i, "state") for i in range(3)], ["normal"] * 3)
 
     def test_bad_gcs_bucket_points_to_settings_tab(self):
         komga = self.folder / "Komga"
@@ -792,8 +796,7 @@ class WorkflowTests(SharedTkTestCase):
         with mock.patch('translation_queue.messagebox.showerror') as error:
             self.assertFalse(q.validate())
         error.assert_called_once()
-        self.assertEqual(self.app.work_tabs.select(), str(self.app.settings_tab))
-        self.assertFalse(self.app.gcs_window.winfo_viewable())
+        self.assertEqual(self.app.work_tabs.select(), str(self.app.gcs_tab))
 
     def test_gcs_window_uploads_selected_files_or_all(self):
         import os
@@ -805,10 +808,13 @@ class WorkflowTests(SharedTkTestCase):
             path.write_bytes(b"x")
             os.utime(path, (time.time() - age, time.time() - age))
         panel = self.app.gcs_upload
-        self.assertIs(panel.settings_box.master, self.app.settings_tab)
-        self.assertIs(panel.files.winfo_toplevel(), self.app.gcs_window)
+        # Settings and the file list share the Cloud upload tab; there is no separate window.
+        self.assertIs(panel.settings_box.master, self.app.gcs_tab)
+        self.assertIs(panel.files.winfo_toplevel(), self.root)
+        self.assertNotIn('試跑（不上傳）', [button.cget('text') for button in panel.buttons])
         self.app.komga_path.set(str(source))
         self.app.open_gcs()
+        self.assertEqual(self.app.work_tabs.select(), str(self.app.gcs_tab))
         wait_until(self.root, lambda: panel.files.get_children(), 5, 'GCS file listing')
         self.assertEqual(panel.files.get_children(), ("A/1.cbz", "A/2.cbz", "B/1.cbz"))
         self.assertEqual(panel.files.set("B/1.cbz", "status"), "30 分鐘內修改，暫不上傳")
@@ -823,7 +829,6 @@ class WorkflowTests(SharedTkTestCase):
             panel.buttons[-1].invoke()
         self.assertEqual(start.call_args_list, [mock.call(False, {"A/2.cbz"}),
                                                 mock.call(False, {"A/1.cbz", "A/2.cbz"}), mock.call(False)])
-        self.app.gcs_window.withdraw()
 
     def test_settings_tab_has_no_duplicate_toggles_and_gcs_saves_on_focus_out(self):
         texts = []
@@ -1445,9 +1450,14 @@ class WorkflowTests(SharedTkTestCase):
         q.sync_menu(q.operations_menu)
         self.assertEqual(q.context_menu.entrycget(2, 'state'), 'disabled')
         self.assertEqual(q.context_menu.entrycget(3, 'state'), 'normal')
-        self.assertEqual(q.operations_menu.entrycget(11, 'label'), '取消選取')
-        self.assertEqual(q.operations_menu.entrycget(11, 'state'), 'normal')
-        self.assertEqual([q.operations_menu.type(i) for i in (4, 8, 12)], ['separator'] * 3)
+        # Row commands are only in the right-click menu; Esc deselects, so no menu offers it.
+        labels = [q.operations_menu.entrycget(i, 'label') for i in range(q.operations_menu.index('end') + 1)]
+        self.assertEqual(labels, ['加入指定路徑…', '清除已完成'])
+        self.assertEqual([q.operations_menu.entrycget(i, 'state') for i in (0, 1)], ['normal', 'normal'])
+        context = [q.context_menu.entrycget(i, 'label') for i in range(q.context_menu.index('end') + 1)
+                   if q.context_menu.type(i) != 'separator']
+        self.assertNotIn('取消選取', context)
+        self.assertTrue({'重試', '上移', '下移', '移到最上', '移到最下', '重新翻譯', '強制重新匯出'} <= set(context))
         self.assertEqual(q.action_states['重試'], 'normal')
         before = [(id(job), job.status, job.error) for job in q.jobs]
         q.running = True
@@ -2315,12 +2325,12 @@ class WorkflowTests(SharedTkTestCase):
         self.assertFalse(self.app.translation_queue.open_after_completion.get())
         for expected in (True, False):
             q = self.app.translation_queue
-            index = next(i for i in range(q.options_menu.index("end") + 1)
-                         if q.options_menu.entrycget(i, "label") == "完成後開啟資料夾")
-            q.options_menu.invoke(index)
+            switch = q.step_buttons["open_after"]
+            self.assertEqual(switch.cget("text"), "完成後開啟資料夾")
+            switch.invoke()
             self.assertIs(comic.load_json(self.settings, {})["bt_open_after_completion"], expected)
             self.app.set_manga_busy(True)
-            self.assertTrue(q.options_menu.master.instate(["disabled"]))
+            self.assertTrue(switch.instate(["disabled"]))
             self.app.set_manga_busy(False)
             self.root.update_idletasks()
             for handle in self.root.tk.call("after", "info"):
@@ -2507,7 +2517,7 @@ class WorkflowTests(SharedTkTestCase):
     def test_library_cleanup_waits_for_the_queue(self):
         q = self.app.translation_queue
         menu = self.app.tools_menu
-        cleanup = menu.index('清理已匯出快取')
+        cleanup = menu.index('立即清理已匯出快取')
         q.running = True
         q.update_controls()
         self.assertEqual(menu.entrycget(cleanup, 'state'), 'disabled')
@@ -2536,11 +2546,16 @@ class WorkflowTests(SharedTkTestCase):
         remove = q.account_buttons[-1]
         self.assertTrue(remove.winfo_ismapped())
         self.assertLessEqual(remove.winfo_rooty() - self.root.winfo_rooty() + remove.winfo_height(), 780)
+        # Notifications sit at the end of the Settings page, which scrolls to reach them.
         n = self.app.translation_queue.notifications
-        self.app.work_tabs.select(n.tab)
+        self.assertIs(n.box.master, self.app.settings_body)
+        self.app.work_tabs.select(self.app.settings_tab)
+        self.root.update()
+        self.app.settings_canvas.yview_moveto(1)
         self.root.update()
         self.assertTrue(n.test_button.winfo_ismapped())
         self.assertLessEqual(n.test_button.winfo_rooty() - self.root.winfo_rooty() + n.test_button.winfo_height(), 780)
+        self.assertGreaterEqual(n.test_button.winfo_rooty(), self.app.settings_canvas.winfo_rooty())
 
     def test_window_resize_grip_expands_queue_and_keeps_minimum_size(self):
         # Keep both sizes inside the 1024x768 desktop used by Windows CI.
@@ -2673,8 +2688,10 @@ class WorkflowTests(SharedTkTestCase):
         grid = q.bt_bars['OCR'].master
         self.assertTrue(grid.winfo_ismapped())
         self.assertTrue(self.app.enqueue_button.winfo_ismapped())
-        self.assertLess(q.tree.winfo_rooty(), grid.winfo_rooty())
-        self.assertLess(grid.winfo_rooty(), q.history_button.winfo_rooty())
+        # One button row, between the queue list and the progress.
+        self.assertLess(q.tree.winfo_rooty(), q.history_button.winfo_rooty())
+        self.assertEqual(q.history_button.master, q.start_button.master)
+        self.assertLess(q.history_button.winfo_rooty(), grid.winfo_rooty())
         q.history_button.invoke()
         self.root.update()
         self.assertTrue(q.history_window.winfo_exists())
@@ -3327,3 +3344,72 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(q.stage.winfo_manager(), "pack")
         self.assertEqual(q.bt_bars["Translation"]["value"], 100)
         self.assertIn("960/960", q.bt_labels["Translation"].get())
+
+    def test_dragging_queue_rows_moves_them_before_the_drop_row(self):
+        q = self.app.translation_queue
+        jobs = [Job(self.chapter(f'Chapter {i}'), 'export') for i in range(5)]
+        q.jobs = jobs.copy()
+        self.root.geometry('1024x780')
+        self.root.deiconify()
+        q.render()
+        self.root.update()
+        q.tree.see(str(id(jobs[0])))  # Opens the collapsed series group.
+        q.tree.selection_set([str(id(jobs[i])) for i in (3, 4)])
+        self.root.update()
+        rows = {i: q.tree.bbox(str(id(jobs[i]))) for i in (1, 4)}
+        x, y = rows[4][0] + 20, rows[4][1] + rows[4][3] // 2
+        # Pressing a selected row keeps the multi-selection, so both rows move together.
+        q.tree.event_generate('<ButtonPress-1>', x=x, y=y)
+        self.assertEqual(len(q.tree.selection()), 2)
+        target = rows[1][1] + rows[1][3] // 2
+        q.tree.event_generate('<B1-Motion>', x=x, y=target, rootx=q.tree.winfo_rootx() + x,
+                              rooty=q.tree.winfo_rooty() + target)
+        q.tree.event_generate('<ButtonRelease-1>', x=x, y=target)
+        self.assertEqual(q.jobs, [jobs[i] for i in (0, 3, 4, 1, 2)])
+        self.assertEqual(comic.load_json(self.settings, {})['bt_jobs'][1]['path'], str(jobs[3].path))
+        q.move_before('')  # Below the last row: to the end.
+        self.assertEqual(q.jobs, [jobs[i] for i in (0, 1, 2, 3, 4)])
+        q.running = True
+        try:
+            q.move_before(str(id(jobs[0])))
+            self.assertEqual(q.jobs, jobs)  # The order is fixed while the queue runs.
+        finally:
+            q.running = False
+
+    def test_library_columns_can_be_shown_and_are_restored(self):
+        self.assertEqual(tuple(self.app.folder_tree.cget('displaycolumns')), ('pages',))
+        self.app.library_columns['updated'].set(True)
+        self.app.library_columns_changed()
+        self.assertEqual(tuple(self.app.folder_tree.cget('displaycolumns')), ('updated', 'pages'))
+        self.assertEqual(comic.load_json(self.settings, {})['library_columns'], ['updated', 'pages'])
+        self.root.destroy()
+        self.root = self.new_window()
+        self.root.withdraw()
+        self.app = comic.FileAggregatorApp(self.root)
+        self.assertEqual(tuple(self.app.folder_tree.cget('displaycolumns')), ('updated', 'pages'))
+
+    def test_settings_moves_hint_hides_and_notifications_save_themselves(self):
+        q, n = self.app.translation_queue, self.app.translation_queue.notifications
+        self.assertTrue(self.app.enqueue_hint.cget('text'))
+        q.add_paths([self.chapter('Chapter 1')])
+        self.assertEqual(self.app.enqueue_hint.cget('text'), '')
+        # The quota wait belongs to the accounts it governs.
+        spinbox = next(w for w in q.controls if w.winfo_class() == 'TSpinbox' and str(w.cget('textvariable'))
+                       == str(q.quota_resume_hours))
+        self.assertTrue(str(spinbox).startswith(str(q.accounts_tab)))
+        texts = []
+        def walk(widget):
+            for child in widget.winfo_children():
+                try:
+                    texts.append(str(child.cget('text')))
+                except tk.TclError:
+                    pass
+                walk(child)
+        walk(self.root)
+        for gone in ('儲存通知設定', '清除', '選項'):
+            self.assertNotIn(gone, texts)
+        entry = next(child for row in n.box.winfo_children() for child in row.winfo_children()
+                     if child.winfo_class() == 'TEntry')
+        n.server.set('https://ntfy.example.com')
+        entry.event_generate('<FocusOut>')
+        self.assertEqual(comic.load_json(self.settings, {})['ntfy_server'], 'https://ntfy.example.com')

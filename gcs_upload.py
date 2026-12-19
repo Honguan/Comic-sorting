@@ -10,6 +10,7 @@ from tkinter import messagebox, ttk
 
 from app_logging import log_path, logger, redact
 from gcs_client import STALE_SECONDS, GcloudToken, GcsClient, library_files, run, validate_settings
+from ui_interactions import wrap_to_width
 from ui_theme import px
 
 
@@ -38,13 +39,12 @@ class GcsUploadPanel:
             entry = ttk.Entry(row, textvariable=variable)
             entry.pack(side='left', fill='x', expand=True)
             entry.bind('<FocusOut>', lambda _event: self.save())
-        ttk.Label(form, text='上傳來源為 Komga 輸出路徑；佇列是否上傳由上方「處理步驟」的「上傳 GCS」決定。',
-                  style='Muted.TLabel').pack(anchor='w', pady=px(2))
+        wrap_to_width(ttk.Label(form, text='來源為 Komga 輸出路徑；佇列是否自動上傳，由「設定」的「上傳 GCS」決定。',
+                                style='Muted.TLabel', justify='left')).pack(fill='x', pady=px(2))
         ttk.Checkbutton(form, text='上傳並驗證成功後刪除本機檔案', variable=self.delete,
                         command=self.save).pack(anchor='w', pady=px(2))
-        box = ttk.LabelFrame(parent, text='雲端上傳（Google Cloud Storage）', padding=px(8))
-        box.pack(fill='both', expand=True, padx=px(10), pady=px(6))
-        ttk.Label(box, text='上傳 Komga 輸出路徑內的檔案；Bucket 等設定在主視窗「設定」分頁。', style='Muted.TLabel').pack(anchor='w')
+        box = ttk.LabelFrame(parent, text='Komga 輸出檔案', padding=px(8))
+        box.pack(fill='both', expand=True, padx=px(8), pady=px(0, 8))
         files = ttk.Frame(box)
         files.pack(fill='both', expand=True, pady=px(4, 0))
         self.files = ttk.Treeview(files, columns=('size', 'status'), height=8, selectmode='extended')
@@ -61,10 +61,9 @@ class GcsUploadPanel:
         row = ttk.Frame(box)
         row.pack(fill='x', pady=px(4))
         self.buttons = [ttk.Button(row, text='重新整理清單', command=self.refresh),
-                        ttk.Button(row, text='試跑（不上傳）', command=lambda: self.start(True, self.selected())),
                         ttk.Button(row, text='上傳選取', command=lambda: self.start(False, self.selected())),
                         ttk.Button(row, text='全部上傳', command=lambda: self.start(False))]
-        self.upload_selected_button = self.buttons[2]
+        self.upload_selected_button = self.buttons[1]
         for button in self.buttons:
             button.pack(side='left', padx=px(0, 6))
         self.stop_button = ttk.Button(row, text='停止', command=self.stop.set, state='disabled')
@@ -72,7 +71,7 @@ class GcsUploadPanel:
         self.update_buttons()
         self.progress = ttk.Progressbar(box, mode='determinate')
         self.progress.pack(fill='x', pady=px(4))
-        ttk.Label(box, textvariable=self.status, wraplength=px(720)).pack(anchor='w')
+        wrap_to_width(ttk.Label(box, textvariable=self.status, wraplength=px(720), justify='left')).pack(fill='x')
         self.log = tk.Text(box, height=4, wrap='none', state='disabled')
         self.log.pack(fill='both', expand=True, pady=px(4, 0))
         root.bind('<Destroy>', lambda event: event.widget is root and self.stop.set(), add='+')

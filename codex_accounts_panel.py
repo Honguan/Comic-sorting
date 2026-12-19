@@ -7,6 +7,7 @@ from tkinter import messagebox, ttk
 import webbrowser
 
 from app_logging import logger, redact
+from ui_interactions import wrap_to_width
 from ui_theme import px
 import codex_accounts
 
@@ -20,9 +21,17 @@ class CodexAccountsPanel:
         self.app.work_tabs.add(tab, text="Codex 帳號")
         box = ttk.LabelFrame(tab, text="Codex 帳號", padding=px(8))
         box.pack(fill="x", padx=px(8), pady=px(8))
-        ttk.Label(box, wraplength=px(560), justify="left", style="Muted.TLabel",
-                  text="額度用完時，自動換下一個可用帳號並立即續跑；用完的帳號等「額度用完後自動續跑」"
-                       "的時數（設 0 時為 5 小時）後才再使用。").pack(fill="x")
+        wrap_to_width(ttk.Label(box, wraplength=px(560), justify="left", style="Muted.TLabel",
+                                text="額度用完時，自動換下一個可用帳號並立即續跑；用完的帳號等下方時數"
+                                     "（設 0 時為 5 小時）後才再使用。")).pack(fill="x")
+        resume = ttk.Frame(box)
+        resume.pack(fill="x", pady=px(6, 0))
+        ttk.Label(resume, text="額度用完後自動續跑").pack(side="left", padx=px(0, 8))
+        hours = ttk.Spinbox(resume, from_=0, to=168, increment=0.5, textvariable=self.quota_resume_hours, width=6)
+        hours.pack(side="left")
+        hours.bind("<FocusOut>", lambda _event: self.app.save_settings())
+        self.controls.append(hours)
+        ttk.Label(resume, text="小時後（0 為關閉）").pack(side="left", padx=px(4, 0))
         self.account_tree = ttk.Treeview(box, columns=("status",), height=6, selectmode="browse")
         self.account_tree.heading("#0", text="帳號")
         self.account_tree.heading("status", text="狀態")
@@ -34,7 +43,8 @@ class CodexAccountsPanel:
                                 self.button(row, "設為使用中", self.use_account),
                                 self.button(row, "移除", self.remove_account))
         self.account_message = tk.StringVar()
-        ttk.Label(box, textvariable=self.account_message, wraplength=px(560), justify="left").pack(fill="x", pady=px(4, 0))
+        wrap_to_width(ttk.Label(box, textvariable=self.account_message, wraplength=px(560), justify="left")).pack(
+            fill="x", pady=px(4, 0))
         self.render_accounts()
 
     def account_path(self, folder):

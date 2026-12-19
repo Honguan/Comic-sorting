@@ -9,13 +9,14 @@ from decimal import Decimal
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
-from translation_queue import TranslationQueue
+from translation_queue import ENQUEUE_HINT, TranslationQueue
 from gcs_upload import GcsUploadPanel
 from pane_zoom import PaneZoom
 from app_logging import configure_logging, logger, log_path, redact
 import ui_theme
 from ui_theme import SEARCH_DELAY, TreeTooltip, apply_theme, autohide, px, restart_after
-from ui_interactions import LibraryTree, bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text
+from ui_interactions import (LibraryTree, bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text,
+                             scroll_frame)
 from comic_core import (
     FOLDER_KINDS, chapter_number, folder_kind, image_files, translation_status,
     natural_sort_key, updated_at, folder_size, format_size,
@@ -27,6 +28,7 @@ from comic_core import (
 
 SETTINGS_FILENAME = "comic-sorting.settings.json"
 SERIES_SORT_FIELDS = {"updated": "更新時間", "name": "系列名稱", "size": "資料夾大小", "chapters": "章節數"}
+LIBRARY_COLUMNS = {"kind": "資料夾類型", "status": "狀態", "size": "資料夾大小", "updated": "更新時間", "pages": "頁數"}
 
 
 def resource_path(relative_path):
@@ -83,18 +85,20 @@ class FileAggregatorApp:
         if self.series_sort not in tuple(SERIES_SORT_FIELDS):
             self.series_sort = "updated"
         self.series_sort_descending = settings.get("series_sort_descending", True) is True
+        shown = settings.get("library_columns", ["pages"])
+        shown = shown if isinstance(shown, list) else ["pages"]
+        self.library_columns = {column: tk.BooleanVar(value=column in shown) for column in LIBRARY_COLUMNS}
 
         self.build_library_panel()
         self.build_work_tabs()
-        self.gcs_window = tk.Toplevel(self.root)
-        self.gcs_window.title("雲端上傳（GCS）")
-        self.gcs_window.geometry(f"{px(760)}x{px(600)}")
-        self.gcs_window.protocol("WM_DELETE_WINDOW", self.gcs_window.withdraw)
-        self.gcs_window.withdraw()
-        self.gcs_upload = GcsUploadPanel(self.root, self.gcs_window, settings, self.settings_tab,
+        self.gcs_tab = ttk.Frame(self.work_tabs)
+        self.gcs_upload = GcsUploadPanel(self.root, self.gcs_tab, settings, self.gcs_tab,
                                          self.komga_path.get, self.save_settings)
 
         self.translation_queue = TranslationQueue(self, settings)
+        self.work_tabs.add(self.gcs_tab, text="雲端上傳")
+        self.work_tabs.bind("<<NotebookTabChanged>>", lambda _event: self.work_tabs.select() == str(self.gcs_tab)
+                            and self.gcs_upload.refresh(), add="+")
         self.window_grip = ttk.Sizegrip(root)
         self.window_grip.place(relx=1, rely=1, anchor="se")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -137,16 +141,19 @@ class FileAggregatorApp:
         self.search_entry = ttk.Entry(search_row, textvariable=self.search_text)
         self.search_entry.pack(side="left", fill="x", expand=True)
         self.search_entry.configure(width=8)
-        ttk.Button(search_row, text="清除", width=0, command=lambda: self.search_text.set("")).pack(side="left", padx=px(4))
         self.library_menu = library_menu = ttk.Menubutton(header, text="工具")
         self.tools_menu = menu = tk.Menu(library_menu, tearoff=False)
         menu.add_command(label="匯出漫畫名稱", command=self.export_manga_names)
-        menu.add_command(label="清理已匯出快取", command=self.confirm_cleanup)
-        menu.add_command(label="雲端上傳（GCS）", command=self.open_gcs)
+        menu.add_command(label="立即清理已匯出快取", command=self.confirm_cleanup)
         sort_menu = tk.Menu(menu, tearoff=False)
         for field, title in SERIES_SORT_FIELDS.items():
             sort_menu.add_command(label=title, command=lambda key=field: self.sort_by_column(key))
         menu.add_cascade(label="排序", menu=sort_menu)
+        column_menu = tk.Menu(menu, tearoff=False)
+        for column, title in LIBRARY_COLUMNS.items():
+            column_menu.add_checkbutton(label=title, variable=self.library_columns[column],
+                                        command=self.library_columns_changed)
+        menu.add_cascade(label="顯示欄位", menu=column_menu)
         library_menu.configure(menu=menu)
         library_menu.pack(side="right")
         self.selection_text = tk.StringVar(value="已選取 {0} 個資料夾".format(0))
@@ -158,7 +165,7 @@ class FileAggregatorApp:
         list_frame.pack(fill="both", expand=True, pady=px(8))
         self.folder_tree = LibraryTree(
             list_frame, self.load_series_children,
-            columns=("kind", "status", "size", "updated", "pages"), displaycolumns=("pages",),
+            columns=tuple(LIBRARY_COLUMNS), displaycolumns=self.shown_library_columns(),
             show="tree headings", selectmode="extended", height=6)
         self.update_sort_headings()
         self.folder_tree.column("#0", width=px(230), minwidth=px(160))
@@ -205,10 +212,10 @@ class FileAggregatorApp:
         self.scan_progress = ttk.Progressbar(scan_row, mode="indeterminate")
         self.scan_status_text = tk.StringVar(value="尚未掃描")
         self.scan_status_label = ttk.Label(scan_row, textvariable=self.scan_status_text, wraplength=px(300), style="Muted.TLabel")
+        ttk.Label(scan_row, textvariable=self.selection_text, style="Muted.TLabel").pack(side="right", padx=px(8, 0))
         self.scan_status_label.pack(side="left", fill="x", expand=True)
         self.scan_status_label.bind("<Configure>", lambda event: self.scan_status_label.configure(wraplength=event.width)
                                     if event.width > 100 and not self.pane_zoom.animating else None)
-        ttk.Label(manga_footer, textvariable=self.selection_text, style="Muted.TLabel").pack(anchor="w", pady=px(4, 0))
 
 
     def build_enqueue_panel(self, parent):
@@ -219,8 +226,8 @@ class FileAggregatorApp:
         self.enqueue_button.pack(side="right", padx=px(8, 0))
         self.enqueue_header = ttk.Frame(actions)  # TranslationQueue adds the Options menu.
         self.enqueue_header.pack(side="right")
-        hint = ttk.Label(actions, text="在左側漫畫庫選取章節，或直接拖曳到這裡；綠色為已翻譯，只會匯出、不會重翻",
-                         style="Muted.TLabel", width=1, wraplength=px(300))
+        # TranslationQueue.render clears it once the queue has jobs.
+        self.enqueue_hint = hint = ttk.Label(actions, text=ENQUEUE_HINT, style="Muted.TLabel", width=1, wraplength=px(300))
         hint.pack(side="left", fill="x", expand=True)
         hint.bind("<Configure>", lambda event: hint.configure(wraplength=event.width) if event.width > 100 else None)
 
@@ -230,9 +237,8 @@ class FileAggregatorApp:
         return str(series.relative_to(base)) if base and series != base else series.name
 
     def open_gcs(self):
+        self.work_tabs.select(self.gcs_tab)
         self.gcs_upload.refresh()
-        self.gcs_window.deiconify()
-        self.gcs_window.lift()
 
 
     def initialize_panes(self, _event):
@@ -246,8 +252,10 @@ class FileAggregatorApp:
         self.settings_tab = ttk.Frame(self.work_tabs)
         self.work_tabs.add(self.queue_tab, text="主佇列")
         self.work_tabs.add(self.settings_tab, text="設定")
+        # Settings and notifications share one page, so it scrolls on short windows.
+        self.settings_canvas, self.settings_body = scroll_frame(self.settings_tab)
 
-        export = ttk.LabelFrame(self.settings_tab, text="Komga 匯出", padding=px(8))
+        export = ttk.LabelFrame(self.settings_body, text="Komga 匯出", padding=px(8))
         export.pack(fill="x", padx=px(8), pady=px(8))
         komga_row = ttk.Frame(export)
         komga_row.pack(fill="x")
@@ -276,6 +284,7 @@ class FileAggregatorApp:
                 "export_webp": self.export_webp.get(),
                 "series_sort": self.series_sort,
                 "series_sort_descending": self.series_sort_descending,
+                "library_columns": list(self.shown_library_columns()),
                 "window_size": self.window_size,
                 "window_maximized": self.window_maximized,
                 **(self.translation_queue.settings() if hasattr(self, "translation_queue") else {}),
@@ -411,7 +420,7 @@ class FileAggregatorApp:
         """The queue reports busy state; the main window owns its own library controls."""
         self.enqueue_button.configure(state="normal" if not busy and self.folder_tree.selection() else "disabled")
         # Library cleanup also reads the Komga state file the queue is updating.
-        self.tools_menu.entryconfigure(self.tools_menu.index("清理已匯出快取"), state="disabled" if busy else "normal")
+        self.tools_menu.entryconfigure(self.tools_menu.index("立即清理已匯出快取"), state="disabled" if busy else "normal")
 
     def finish_pane_layout(self):
         for widget in (self.folder_tree, self.scan_status_label, *self.translation_queue.resize_widgets):
@@ -717,6 +726,15 @@ class FileAggregatorApp:
         return widget is not None and (str(widget) == tab or str(widget).startswith(tab + "."))
 
 
+    def shown_library_columns(self):
+        return tuple(column for column, shown in self.library_columns.items() if shown.get())
+
+    def library_columns_changed(self):
+        self.folder_tree.configure(displaycolumns=self.shown_library_columns() or ())
+        self._library_width = None
+        self.folder_tree.event_generate("<Configure>", width=self.folder_tree.winfo_width())
+        self.save_settings()
+
     def fit_folder_columns(self, event):
         if self.pane_zoom.animating:
             return
@@ -725,9 +743,14 @@ class FileAggregatorApp:
             return
         self._library_width = width
         font = tkfont.nametofont("TkDefaultFont", root=self.root)
-        pages = max(px(65), font.measure("頁數") + px(16))
-        self.folder_tree.column("pages", width=pages, minwidth=pages, stretch=False)
-        self.folder_tree.column("#0", width=max(px(100), width - pages), minwidth=px(100), stretch=False)
+        # Extra columns keep their own width and scroll sideways; the name keeps at least 100 px.
+        used = 0
+        for column in self.shown_library_columns():
+            size = max(px(65), font.measure(LIBRARY_COLUMNS[column]) + px(16)) if column == "pages" \
+                else self.folder_tree.column(column, "width")
+            self.folder_tree.column(column, width=size, minwidth=size, stretch=False)
+            used += size
+        self.folder_tree.column("#0", width=max(px(100), width - used), minwidth=px(100), stretch=False)
 
     def on_tree_select(self, _event=None):
         selection = self.folder_tree.selection()

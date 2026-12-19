@@ -135,6 +135,7 @@ class ComicSortingTests(unittest.TestCase):
         app.skip_unchanged = value(True)
         app.export_webp = value(False)
         app.series_sort, app.series_sort_descending = "updated", True
+        app.library_columns = {"pages": value(True)}
         app.window_size, app.window_maximized = None, False
         with mock.patch.object(comic, "save_json", side_effect=OSError("denied")), \
                 mock.patch.object(comic.messagebox, "showerror") as error:

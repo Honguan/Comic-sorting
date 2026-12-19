@@ -1,5 +1,5 @@
 """Selection details and keyboard actions scoped to the focused widget."""
-from tkinter import Text, ttk
+from tkinter import Canvas, Text, ttk
 from ui_theme import px
 
 
@@ -32,6 +32,39 @@ def details_text(parent, variable, **grid):
     variable.trace_add('write', refresh)
     refresh()
     return frame, text
+
+
+def wrap_to_width(label):
+    """Re-wrap a label to the width it is given, so long help text never runs past its box."""
+    label.bind('<Configure>', lambda event: label.configure(wraplength=event.width) if event.width > 100 else None, add='+')
+    return label
+
+
+def scroll_frame(parent):
+    """A frame inside `parent` that scrolls vertically; returns (canvas, frame)."""
+    background = ttk.Style(parent).lookup('TFrame', 'background')
+    canvas = Canvas(parent, highlightthickness=0, borderwidth=0, background=background)
+    scrollbar = ttk.Scrollbar(parent, command=canvas.yview)
+    frame = ttk.Frame(canvas)
+    window = canvas.create_window(0, 0, window=frame, anchor='nw')
+    def overflow(first, last):
+        if float(first) <= 0 and float(last) >= 1:
+            scrollbar.pack_forget()
+        elif not scrollbar.winfo_ismapped():
+            scrollbar.pack(side='right', fill='y', before=canvas)
+        scrollbar.set(first, last)
+    canvas.configure(yscrollcommand=overflow)
+    canvas.pack(side='left', fill='both', expand=True)
+    frame.bind('<Configure>', lambda _event: canvas.configure(scrollregion=canvas.bbox('all')))
+    canvas.bind('<Configure>', lambda event: canvas.itemconfigure(window, width=event.width))
+    def wheel(event):
+        # Only for widgets on this page; spinboxes keep the wheel for their own value.
+        widget = event.widget
+        inside = widget is canvas or (not isinstance(widget, str) and str(widget).startswith(str(canvas) + '.'))
+        if inside and widget.winfo_class() != 'TSpinbox' and canvas.yview() != (0.0, 1.0):
+            canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+    canvas.bind_all('<MouseWheel>', wheel, add='+')
+    return canvas, frame
 
 
 class LibraryTree(ttk.Treeview):

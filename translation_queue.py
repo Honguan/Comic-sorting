@@ -34,6 +34,7 @@ from codex_accounts_panel import CodexAccountsPanel
 
 ACTIONS = {"translate": "翻譯", "export": "匯出", "cleanup": "清理"}
 WORKFLOWS = {"parallel": "前處理與翻譯並行", "prepare": "只跑前處理", "translate": "只翻譯已前處理"}
+ENQUEUE_HINT = "在左側漫畫庫選取章節，或直接拖曳到這裡；綠色為已翻譯，只會匯出、不會重翻"
 START_TEXT = {"parallel": "開始執行", "prepare": "開始前處理", "translate": "開始翻譯"}
 MAX_TRANSLATE_WORKERS = 3  # 5 BTs on one account drew constant Codex request failures (2026-12-17); 3 did not.
 STATUSES = {"pending": "待執行", "running": "執行中", "done": "完成",
@@ -136,10 +137,11 @@ class TranslationQueue(CodexAccountsPanel):
 
     def build_settings_panel(self, settings):
         app = self.app
-        self.steps_box = ttk.LabelFrame(self.settings_tab, text="處理步驟", padding=px(8))
+        body = app.settings_body
+        self.steps_box = ttk.LabelFrame(body, text="處理步驟", padding=px(8))
         # First in the settings tab: it is the setting changed most often.
-        self.steps_box.pack(fill="x", padx=px(8), pady=px(8, 0), before=self.settings_tab.winfo_children()[0])
-        config_box = ttk.LabelFrame(self.settings_tab, text="BallonsTranslator", padding=px(8))
+        self.steps_box.pack(fill="x", padx=px(8), pady=px(8, 0), before=body.winfo_children()[0])
+        config_box = ttk.LabelFrame(body, text="BallonsTranslator", padding=px(8))
         config_box.pack(fill="x", padx=px(8), pady=px(0, 8))
         for title, variable, directory in (("安裝路徑", self.installation, True),
                                           ("設定檔", self.config, False),
@@ -158,38 +160,18 @@ class TranslationQueue(CodexAccountsPanel):
         settings_actions.pack(fill="x", pady=px(6, 0))
         self.button(settings_actions, "開啟原生設定介面", self.open_settings)
         self.button(settings_actions, "開啟紀錄資料夾", self.open_logs)
-        advanced = ttk.LabelFrame(self.settings_tab, text="進階", padding=px(8))
+        advanced = ttk.LabelFrame(body, text="進階", padding=px(8))
         advanced.pack(fill="x", padx=px(8), pady=px(0, 8))
-        self.workflow_group = ttk.Frame(advanced)
-        self.workflow_group.pack(fill="x")
-        ttk.Label(self.workflow_group, text="流程").pack(side="left", padx=px(0, 8))
-        self.workflow_choice = ttk.Menubutton(self.workflow_group, textvariable=self.workflow)
-        self.workflow_choice.pack(side="left", padx=px(4, 0))
-        self.workflow_menu = tk.Menu(self.workflow_choice, tearoff=False)
-        for label in WORKFLOWS.values():
-            self.workflow_menu.add_radiobutton(label=label, value=label, variable=self.workflow,
-                                               command=self.workflow_changed)
-        self.workflow_choice.configure(menu=self.workflow_menu)
-        resume = ttk.Frame(advanced)
-        resume.pack(fill="x", pady=px(6, 0))
-        ttk.Label(resume, text="額度用完後自動續跑").pack(side="left", padx=px(0, 8))
-        hours = ttk.Spinbox(resume, from_=0, to=168, increment=0.5, textvariable=self.quota_resume_hours, width=6)
-        hours.pack(side="left")
-        hours.bind("<FocusOut>", lambda _event: self.app.save_settings())
-        self.controls.append(hours)
-        ttk.Label(resume, text="小時後（0 為關閉）").pack(side="left", padx=px(4, 0))
         workers = ttk.Frame(advanced)
-        workers.pack(fill="x", pady=px(6, 0))
+        workers.pack(fill="x")
         ttk.Label(workers, text="翻譯同時處理章節數").pack(side="left", padx=px(0, 8))
         count = ttk.Spinbox(workers, from_=1, to=MAX_TRANSLATE_WORKERS, increment=1,
                             textvariable=self.translate_workers, width=4)
         count.pack(side="left")
         count.bind("<FocusOut>", lambda _event: self.app.save_settings())
         self.controls.append(count)
-        ttk.Label(advanced, wraplength=px(360), justify="left",
-                  text="用於「前處理與翻譯並行」與「只翻譯已前處理」；每章各開一個 BallonsTranslator。"
-                       "多開會讓額度用得更快；各程式間隔數秒啟動，仍可能同時更新 Codex 登入而需要重新登入。"
-                  ).pack(fill="x", pady=px(2, 0))
+        ttk.Label(workers, text="每章一個 BallonsTranslator，越多額度用得越快", style="Muted.TLabel").pack(
+            side="left", padx=px(8, 0))
         self.build_accounts_panel()
         self.notifications = NtfyNotifications(app, settings)
         self.scheduler = QueueSchedule(self)
@@ -204,7 +186,6 @@ class TranslationQueue(CodexAccountsPanel):
         self.actions = {}
         self.action_states = {}
         self.menu_states = []
-        self.build_options_menu(app.enqueue_header)
         footer = ttk.Frame(box)
         footer.pack(side="bottom", fill="x")
         self.build_search_row(box)
@@ -221,7 +202,8 @@ class TranslationQueue(CodexAccountsPanel):
         for key, text, variable in (("export", "匯出 CBZ", self.export), ("webp", "轉成 WebP", app.export_webp),
                                     ("upload", "上傳 GCS", app.gcs_upload.auto), ("cleanup", "清理快取", self.cleanup),
                                     ("cleanup_result", "連同 result", self.cleanup_result),
-                                    ("remove_series", "整部完成後移除作品", self.remove_series)):
+                                    ("remove_series", "整部完成後移除作品", self.remove_series),
+                                    ("open_after", "完成後開啟資料夾", self.open_after_completion)):
             button = ttk.Checkbutton(self.steps_box, text=text, variable=variable,
                                      command=self.output_options_changed)
             button.grid(row=len(self.step_buttons) // 3, column=len(self.step_buttons) % 3, sticky="w", padx=px(0, 12))
@@ -234,19 +216,6 @@ class TranslationQueue(CodexAccountsPanel):
                 button.grid_configure(row=index // columns, column=index % columns)
         self.steps_box.bind("<Configure>", reflow_steps)
 
-    def build_options_menu(self, row):
-        options = ttk.Menubutton(row, text="選項")
-        options.pack(side="right")
-        options_menu = tk.Menu(options, tearoff=False)
-        options_menu.configure(postcommand=lambda: self.sync_menu(options_menu))
-        options_menu.add_checkbutton(label="完成後開啟資料夾", variable=self.open_after_completion,
-                                     command=self.output_options_changed)
-        options_menu.add_separator()
-        options_menu.add_command(label="加入指定路徑", command=self.add_directory)
-        options.configure(menu=options_menu)
-        self.options_menu = options_menu
-        self.controls.append(options)
-
     def build_search_row(self, box):
         search_row = ttk.Frame(box)
         search_row.pack(fill="x", pady=px(4, 0))
@@ -256,7 +225,6 @@ class TranslationQueue(CodexAccountsPanel):
         # Packed first on the right, so a narrow pane shrinks the entry instead of cutting the count.
         self.search_count = tk.StringVar()
         ttk.Label(search_row, textvariable=self.search_count).pack(side="right")
-        ttk.Button(search_row, text="清除", width=0, command=lambda: self.search.set("")).pack(side="right", padx=px(4))
         self.search_entry = ttk.Entry(search_row, textvariable=self.search)
         self.search_entry.pack(side="left", fill="x", expand=True)
         self.search_entry.configure(width=8)
@@ -292,6 +260,10 @@ class TranslationQueue(CodexAccountsPanel):
                                                       row=2, column=0, columnspan=2, sticky="ew", pady=px(4, 0))
         self.tree.bind("<Configure>", self.fit_columns)
         self.tree.bind("<Double-1>", self.show_details)
+        self.row_drag = None
+        self.tree.bind("<ButtonPress-1>", self.begin_row_drag)
+        self.tree.bind("<B1-Motion>", self.drag_rows)
+        self.tree.bind("<ButtonRelease-1>", self.drop_rows)
         self.tree.bind("<<TreeviewSelect>>", lambda _event: self.update_controls())
         self.search.trace_add("write", lambda *_args: self.filter_jobs())
         copy_paths = bind_table_shortcuts(self.tree, self.selected_paths)
@@ -303,27 +275,33 @@ class TranslationQueue(CodexAccountsPanel):
 
     def build_footer(self, footer, copy_paths):
         """Run buttons, operations menu, progress, elapsed time and the View menu."""
-        row = ttk.Frame(footer)
+        row = self.button_row = ttk.Frame(footer)
         row.pack(fill="x")
-        details_row = ttk.Frame(footer)
         self.actions.update({"移除選取": self.remove, "上移": lambda: self.move(-1),
                              "下移": lambda: self.move(1),
                              "移到最上": lambda: self.move(-1, to_edge=True),
                              "移到最下": lambda: self.move(1, to_edge=True), "重試": self.retry, "重新翻譯": self.retranslate,
                              "強制重新匯出": self.force_export,
                              "清除已完成": self.clear_completed, "取消選取": self.clear_selection})
-        self.operations_button = ttk.Menubutton(details_row, text="操作")
-        self.operations_button.pack(side="left")
+        # Row commands live in the right-click menu; this menu holds what needs no selection.
+        self.operations_button = ttk.Menubutton(row, text="操作")
         self.operations_menu = tk.Menu(self.operations_button, tearoff=False)
-        for group in (("上移", "下移", "移到最上", "移到最下"), ("重試", "重新翻譯", "強制重新匯出"),
-                      ("移除選取", "清除已完成", "取消選取")):
-            for label in group:
-                self.action_entry(self.operations_menu, label)
-            self.operations_menu.add_separator()
-        self.menu_entry(self.operations_menu, "排程啟動", self.scheduler.show, lambda: "normal")
-        self.menu_entry(self.operations_menu, "調整範圍與順序…", lambda: self.start(configure=True), self.idle_state)
+        self.menu_entry(self.operations_menu, "加入指定路徑…", self.add_directory, self.idle_state)
+        self.action_entry(self.operations_menu, "清除已完成")
         self.operations_menu.configure(postcommand=lambda: self.sync_menu(self.operations_menu))
         self.operations_button.configure(menu=self.operations_menu)
+        # How the next run starts: workflow, schedule, range.
+        self.start_options = ttk.Menubutton(row, text="啟動選項")
+        self.workflow_menu = tk.Menu(self.start_options, tearoff=False)
+        for label in WORKFLOWS.values():
+            self.workflow_menu.add_radiobutton(label=label, value=label, variable=self.workflow,
+                                               command=self.workflow_changed)
+            self.menu_states.append((self.workflow_menu, self.workflow_menu.index("end"), self.idle_state))
+        self.workflow_menu.add_separator()
+        self.menu_entry(self.workflow_menu, "排程啟動…", self.scheduler.show, lambda: "normal")
+        self.menu_entry(self.workflow_menu, "調整範圍與順序…", lambda: self.start(configure=True), self.idle_state)
+        self.workflow_menu.configure(postcommand=lambda: self.sync_menu(self.workflow_menu))
+        self.start_options.configure(menu=self.workflow_menu)
 
         for label in ("重試", "上移", "下移", "移到最上", "移到最下", "重新翻譯", "強制重新匯出"):
             self.action_entry(self.context_menu, label)
@@ -336,7 +314,6 @@ class TranslationQueue(CodexAccountsPanel):
         self.menu_entry(self.context_menu, "執行選取項目", self.start,
                         lambda: "normal" if self.idle_state() == "normal" and self.start_targets() else "disabled")
         self.run_menu_index = self.context_menu.index("end")
-        self.context_menu.add_command(label="取消選取", command=self.clear_selection)
         self.context_menu.add_command(label="複製漫畫名稱", command=lambda: copy_manga_names(
             self.tree, (path.parent for path in self.selected_paths())))
         # One button: the first press pauses after the current chapter, the second stops at once.
@@ -355,9 +332,8 @@ class TranslationQueue(CodexAccountsPanel):
         self.stage = ttk.Progressbar(footer)
         elapsed_row = ttk.Frame(footer)
         elapsed_row.pack(fill="x", pady=px(2, 0))
-        details_row.pack(fill="x")
         progress_grid = ttk.Frame(footer)
-        progress_grid.pack(fill="x", pady=px(4, 0), before=details_row)
+        progress_grid.pack(fill="x", pady=px(4, 0))
         stage_label = ttk.Label(elapsed_row, textvariable=self.label, width=1, wraplength=px(300))
         stage_label.pack(side="left", fill="x", expand=True, padx=px(0, 8))
         stage_label.bind("<Configure>", lambda event: stage_label.configure(wraplength=event.width)
@@ -368,11 +344,11 @@ class TranslationQueue(CodexAccountsPanel):
         self.elapsed_label = tk.StringVar(value='00:00:00')
         ttk.Label(elapsed_row, text="本次耗時" + "：").pack(side="left")
         ttk.Label(elapsed_row, textvariable=self.elapsed_label).pack(side="left")
-        self.history_button = ttk.Button(details_row, text="歷史紀錄", command=self.open_history, width=0)
-        self.zoom_button = ttk.Button(details_row, text="放大佇列", command=self.toggle_zoom, width=0)
+        self.history_button = ttk.Button(row, text="歷史紀錄", command=self.open_history, width=0)
+        self.zoom_button = ttk.Button(row, text="放大佇列", command=self.toggle_zoom, width=0)
         self.navigation_buttons = (self.operations_button, self.history_button, self.zoom_button)
-        self.footer_buttons = (self.start_button, self.stop_button)
-        for button in (*self.footer_buttons, self.operations_button):
+        self.footer_buttons = (self.start_button, self.start_options, self.stop_button)
+        for button in self.footer_buttons:
             button.pack_forget()
 
     def build_stage_progress(self, progress_grid):
@@ -689,10 +665,9 @@ class TranslationQueue(CodexAccountsPanel):
         if width < 100 or getattr(self, "_queue_width", None) == width:
             return
         self._queue_width = width
-        for column, button in enumerate(self.footer_buttons):
-            button.grid(row=0, column=column, sticky="w", padx=px(2), pady=px(2))
+        # One row of buttons, wrapping onto a second one in a narrow pane.
         row = column = used = 0
-        for button in self.navigation_buttons:
+        for button in (*self.footer_buttons, *self.navigation_buttons):
             size = button.winfo_reqwidth() + px(4)
             if used and used + size > width:
                 row, column, used = row + 1, 0, 0
@@ -776,7 +751,6 @@ class TranslationQueue(CodexAccountsPanel):
         self.sync_steps(busy)
         self.app.sync_library_controls(busy)
         resumable = self.running and self.pause_requested.is_set() and not self.stop.is_set()
-        self.workflow_choice.configure(state="disabled" if busy else "normal")
         targets = () if busy else self.start_targets()
         start_text = START_TEXT[self.workflow_mode()]
         if resumable:
@@ -803,6 +777,7 @@ class TranslationQueue(CodexAccountsPanel):
         self.action_states = {label: "normal" if not busy and value else "disabled" for label, value in enabled.items()}
         # Deselecting is harmless while the queue runs.
         self.action_states["取消選取"] = "normal" if selection else "disabled"
+        self.app.enqueue_hint.configure(text="" if self.jobs else ENQUEUE_HINT)
 
     def filter_jobs(self):
         self.search_after = restart_after(self.root, self.search_after, SEARCH_DELAY, self.apply_queue_filter)
@@ -1248,6 +1223,56 @@ class TranslationQueue(CodexAccountsPanel):
                 self.jobs[index], self.jobs[target] = self.jobs[target], self.jobs[index]
         self.changed()
 
+    def begin_row_drag(self, event):
+        self.row_drag = None
+        self.tooltip.hide()  # This binding shadows the tooltip's own <ButtonPress> one.
+        item = self.tree.identify_row(event.y)
+        if self.running or self.app.manga_busy or self.tree.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return
+        # Pressing an already selected row must not collapse a multi-selection before it is dragged.
+        keep = (item in self.tree.selection() and not event.state & 0x0005
+                and not self.tree.identify_element(event.x, event.y).endswith("indicator"))
+        self.row_drag = dict(start=event.y_root, item=item, keep=keep, moved=False)
+        return "break" if keep else None
+
+    def drag_rows(self, event):
+        drag = self.row_drag
+        if not drag:
+            return
+        if not drag["moved"] and abs(event.y_root - drag["start"]) < px(8):
+            return "break"
+        drag["moved"] = True
+        self.tree.configure(cursor="sb_v_double_arrow")
+        return "break"
+
+    def drop_rows(self, event):
+        drag, self.row_drag = self.row_drag, None
+        if not drag:
+            return
+        if not drag["moved"]:
+            if drag["keep"]:
+                self.tree.selection_set(drag["item"])
+                self.tree.focus(drag["item"])
+            return
+        self.tree.configure(cursor="")
+        self.move_before(self.tree.identify_row(event.y))
+        return "break"
+
+    def move_before(self, item):
+        """Move the selected jobs in front of the job (or first job of the group) at item; empty item means the end."""
+        if self.running or self.app.manga_busy:
+            return
+        selected = self.selected_job_ids()
+        while item and self.tree.get_children(item):
+            item = self.tree.get_children(item)[0]
+        if not selected or item in selected:
+            return
+        moving = [job for job in self.jobs if str(id(job)) in selected]
+        remaining = [job for job in self.jobs if str(id(job)) not in selected]
+        index = next((i for i, job in enumerate(remaining) if str(id(job)) == item), len(remaining))
+        self.jobs[:] = remaining[:index] + moving + remaining[index:]
+        self.changed()
+
     def changed(self):
         self.render()
         self.update_controls()
@@ -1297,7 +1322,7 @@ class TranslationQueue(CodexAccountsPanel):
                 error_tab = self.settings_tab
                 raise ValueError("請設定 Komga 輸出路徑")
             if exporting:
-                error_tab = self.settings_tab
+                error_tab = self.app.gcs_tab
                 self.app.gcs_upload.queue_config()  # Reject a bad bucket before translating.
                 error_tab = self.queue_tab
             return True
