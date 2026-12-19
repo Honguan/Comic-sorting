@@ -373,5 +373,14 @@ class UIImprovementsTests(SharedTkTestCase):
             window.destroy()
 
 
+class HiddenTestWindowTests(SharedTkTestCase):
+    def test_test_windows_never_show_on_screen(self):
+        window = self.new_window()
+        self.addCleanup(self.close_window, window)
+        window.update()
+        self.assertEqual(float(window.wm_attributes("-alpha")), 0.0)
+        self.assertEqual(float(self.tk_root.wm_attributes("-alpha")), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

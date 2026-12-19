@@ -4,6 +4,19 @@ import tkinter as tk
 import unittest
 
 
+def _transparent(init):
+    def create(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        # Windows still map and get real geometry for the tests, but never flash on the user's screen.
+        self.wm_attributes("-alpha", 0.0)
+    return create
+
+
+# Importing this module hides every Tk window the tests (and the app code under test) create.
+tk.Tk.__init__ = _transparent(tk.Tk.__init__)
+tk.Toplevel.__init__ = _transparent(tk.Toplevel.__init__)
+
+
 def wait_until(root, condition, timeout=3, waiting_for="condition"):
     """Fail right here on timeout, so a later, unrelated assertion is not blamed for a slow wait."""
     deadline = time.monotonic() + timeout

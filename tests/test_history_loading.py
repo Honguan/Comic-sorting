@@ -1,6 +1,8 @@
 import tempfile
 import tkinter as tk
 import unittest
+
+import tk_support  # noqa: F401  Hides every Tk window the tests open.
 from pathlib import Path
 from unittest.mock import patch
 

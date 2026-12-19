@@ -3,6 +3,8 @@ import sys
 import tempfile
 import threading
 import unittest
+
+import tk_support  # noqa: F401  Hides every Tk window the tests open.
 from pathlib import Path
 from unittest import mock
 

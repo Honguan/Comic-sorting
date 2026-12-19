@@ -1,4 +1,6 @@
 import unittest
+
+import tk_support  # noqa: F401  Hides every Tk window the tests open.
 import tkinter as tk
 from datetime import datetime, timedelta
 from pathlib import Path
