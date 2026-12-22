@@ -33,6 +33,15 @@ def invalidate_prepared(path):
     (path / MARKER).unlink(missing_ok=True)
 
 
+def only_preprocessed(path, results):
+    """Preprocessing also saves result images, without text: any older than its marker was never translated."""
+    try:
+        finished = (path / MARKER).stat().st_mtime_ns
+    except FileNotFoundError:
+        return False
+    return any(image.stat().st_mtime_ns <= finished for image in results)
+
+
 def translated(path, sources):
     """True when the last whole-chapter translation finished cleanly for these exact source images."""
     return _sources_match(path / TRANSLATED, sources)

@@ -2290,6 +2290,7 @@ class WorkflowTests(SharedTkTestCase):
 
     def test_translation_completion_opens_final_location_once(self):
         from queue_worker import run_jobs
+        from fake_bt import translating
         chapter = self.chapter("Chapter 1, 測試")
         (chapter / "1.png").write_bytes(b"source")
         q = self.app.translation_queue
@@ -2298,7 +2299,7 @@ class WorkflowTests(SharedTkTestCase):
             q.open_after_completion.set(opening)
             with self.subTest(opening=opening, exporting=exporting), \
                     mock.patch("queue_worker.translator_command", return_value=([], self.folder, None)), \
-                    mock.patch("queue_worker.run_translation"), \
+                    mock.patch("queue_worker.run_translation", side_effect=translating()), \
                     mock.patch("translation_queue.os.startfile") as startfile, \
                     mock.patch("translation_queue.subprocess.Popen") as explorer:
                 q.add_paths([chapter], "translate")
@@ -2362,6 +2363,7 @@ class WorkflowTests(SharedTkTestCase):
 
     def test_translation_errors_skip_automatic_export_and_cleanup(self):
         from queue_worker import run_jobs
+        from fake_bt import translating
         chapter = self.chapter("Chapter 1")
         (chapter / "1.png").write_bytes(b"source")
         q = self.app.translation_queue
@@ -2369,7 +2371,7 @@ class WorkflowTests(SharedTkTestCase):
         q.active_jobs = tuple(q.jobs)
         diagnostic = "[ERROR  ] trans_llm:_translate:1385 - LLM translation failed: unexpected keyword"
         with mock.patch("queue_worker.translator_command", return_value=([], self.folder, None)), \
-                mock.patch("queue_worker.run_translation", return_value=diagnostic), \
+                mock.patch("queue_worker.run_translation", side_effect=translating(diagnostic)), \
                 mock.patch("queue_worker.export_chapter") as export, \
                 mock.patch("queue_worker.clear_work_folders") as cleanup, \
                 mock.patch("translation_queue.os.startfile"):
@@ -2384,13 +2386,14 @@ class WorkflowTests(SharedTkTestCase):
     def test_completed_anomaly_is_visible_persisted_and_can_be_retried(self):
         from comic_core import load_json
         from queue_worker import run_jobs
+        from fake_bt import translating
         chapter = self.chapter("Chapter 1")
         (chapter / "1.png").write_bytes(b"source")
         q = self.app.translation_queue
         q.add_paths([chapter], "translate")
         q.active_jobs = tuple(q.jobs)
         with mock.patch("queue_worker.translator_command", return_value=([], self.folder, None)), \
-                mock.patch("queue_worker.run_translation", return_value="exit=3221225477"), \
+                mock.patch("queue_worker.run_translation", side_effect=translating("exit=3221225477")), \
                 mock.patch("translation_queue.os.startfile"):
             run_jobs(q.active_jobs, dict(bt_path="installed", bt_config=""), "", True, q.stop, q.events.put)
             q.poll()
@@ -2974,6 +2977,7 @@ class WorkflowTests(SharedTkTestCase):
     def test_history_records_checkpoints_failures_and_survives_restart(self):
         from queue_history import find_runs
         from queue_worker import run_jobs
+        from fake_bt import save_results
         first, second = self.chapter('Chapter 1'), self.chapter('Chapter 2')
         for chapter in (first, second):
             (chapter / '1.png').write_bytes(b'source')
@@ -2991,6 +2995,7 @@ class WorkflowTests(SharedTkTestCase):
             kwargs['timing']('Translation', 30)
             if count == 2:
                 raise RuntimeError('translation failed after stage timing')
+            save_results(kwargs['chapter'])
 
         def emit(event):
             q.events.put(event)

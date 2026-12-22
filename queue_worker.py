@@ -16,7 +16,7 @@ from comic_core import (chapter_export_verified, clear_work_folders, remove_comp
                         export_chapter, image_files, load_export_state, save_export_record, translation_status, translations_complete)
 from queue_errors import error_info
 from queue_markers import (invalidate_prepared, invalidate_translated, mark_prepared, mark_translated,
-                           prepared, translated)
+                           only_preprocessed, prepared, translated)
 import bt_adapter
 
 
@@ -62,7 +62,8 @@ def action_for(path, komga_root, picked=False, state=None):
     A chapter the user picked by itself is translated again even if Komga already has it.
     `state` is the Komga export record, read here when not given.
     """
-    if translation_status(path)[0] == "可匯出":
+    status, results = translation_status(path)
+    if status == "可匯出" and not only_preprocessed(path, results):
         return "export"
     if not picked and str(komga_root).strip():
         try:
@@ -317,6 +318,8 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
         invalidate_prepared(path)
     if phase != "prepare":
         invalidate_translated(path)
+    old_results = {image: (stat.st_size, stat.st_mtime_ns) for image in translation_status(path)[1]
+                   for stat in (image.stat(),)}
     try:
         diagnostic = run_translation(*translator_command(settings["bt_path"], settings["bt_config"],
                                                          settings.get("bt_python", ""), path), stop,
@@ -338,6 +341,14 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     status, results = translation_status(path)
     if not translations_complete(sources, results):
         raise RuntimeError("翻譯結果不完整，未執行後續動作")
+    # BT waits for its image writer before it reports a folder finished, so an unchanged file was never written:
+    # its writer can hang while pages keep "finishing", leaving the textless images from preprocessing.
+    stale = [image.name for image in results
+             if old_results.get(image) == (image.stat().st_size, image.stat().st_mtime_ns)]
+    if stale:
+        logger.error("[%s] result_stale count=%s results=%s", job_id, len(stale), len(results))
+        raise RuntimeError("翻譯結果不完整，未執行後續動作：BallonsTranslator 沒有寫出新的結果圖：{0}".format(
+            "、".join(stale[:5]) + (f" 等 {len(stale)} 張" if len(stale) > 5 else "")))
     whole_chapter = status == "可匯出"
     if whole_chapter and diagnostic:
         # A failed LLM step still writes pages, so a full page count does not prove the text is there.

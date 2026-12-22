@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -7,9 +8,11 @@ from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
 
-from comic_core import export_chapter, output_path_for, save_json
-from queue_worker import BT_STAGES, Job, parse_bt_progress, run_jobs, run_translation
-from queue_markers import TRANSLATED
+from fake_bt import save_results, translating
+from comic_core import PREPARED_MARKER, export_chapter, output_path_for, save_json
+from queue_errors import error_info
+from queue_worker import BT_STAGES, Job, action_for, parse_bt_progress, run_jobs, run_translation
+from queue_markers import TRANSLATED, mark_prepared
 
 
 class QueueWorkerTests(unittest.TestCase):
@@ -22,9 +25,10 @@ class QueueWorkerTests(unittest.TestCase):
                 chapter = self.chapter(str(complete))
                 if not complete:
                     (chapter / 'result/0.png').unlink()
+                write = f"import pathlib; [p.write_bytes(b'new page') for p in pathlib.Path({str(chapter / 'result')!r}).iterdir()]; "
                 events = []
                 with mock.patch('queue_worker.translator_command', return_value=(
-                        [sys.executable, '-u', '-c', script], self.root, None)):
+                        [sys.executable, '-u', '-c', write + script], self.root, None)):
                     run_jobs([Job(chapter, 'translate')],
                              dict(bt_path='installed', bt_config=str(config), bt_cleanup=True, bt_export=True),
                              str(self.root / 'output'), True, threading.Event(), events.append)
@@ -121,6 +125,7 @@ class QueueWorkerTests(unittest.TestCase):
 
                 def translate(*args, **kwargs):
                     clock[0] += 5
+                    save_results(kwargs['chapter'])
                     if not events or sum(e[0] == 'status' and e[2] == 'running' for e in events) == 1:
                         pause.set()
 
@@ -217,6 +222,7 @@ class QueueWorkerTests(unittest.TestCase):
         events = []
         def translate(command, root, env, stop, progress, **kwargs):
             progress("Translation", 33, 1, 3, "00:20")
+            save_results(kwargs["chapter"])
         settings = dict(bt_path="installed", bt_config=str(config))
         with mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
                 mock.patch("queue_worker.run_translation", side_effect=translate):
@@ -268,7 +274,7 @@ class QueueWorkerTests(unittest.TestCase):
         for exporting in (False, True, True):  # Include an unchanged CBZ reused on the second export.
             with self.subTest(exporting=exporting), \
                     mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
-                    mock.patch("queue_worker.run_translation"):
+                    mock.patch("queue_worker.run_translation", side_effect=translating()):
                 events = []
                 (chapter / TRANSLATED).unlink(missing_ok=True)  # translate again on every pass
                 run_jobs([Job(chapter, "translate")], dict(settings, bt_export=exporting, bt_cleanup=exporting),
@@ -285,8 +291,9 @@ class QueueWorkerTests(unittest.TestCase):
         output = self.root / "output"
         second_started, overlapped, calls = threading.Event(), [], []
 
-        def translate(*_args, **_kwargs):
+        def translate(*_args, chapter, **_kwargs):
             calls.append(1)
+            save_results(chapter)
             if len(calls) == 2:
                 second_started.set()
 
@@ -322,10 +329,10 @@ class QueueWorkerTests(unittest.TestCase):
         output = self.root / "output"
         settings = dict(bt_path="installed", bt_config="")
         with mock.patch("queue_worker.translator_command", return_value=([], self.root, None)), \
-                mock.patch("queue_worker.run_translation", return_value="LLM failed on page 2") as translate:
+                mock.patch("queue_worker.run_translation", side_effect=translating("LLM failed on page 2")) as translate:
             run_jobs([Job(chapter, "translate")], settings, str(output), True, threading.Event(), lambda e: None)
             self.assertFalse((chapter / TRANSLATED).exists())  # a run with errors never counts as translated
-            translate.return_value = None
+            translate.side_effect = translating()
             # Export fails after a clean translation (the Komga path is a file).
             blocker = self.root / "blocker"
             blocker.write_bytes(b"")
@@ -600,16 +607,65 @@ class QueueWorkerTests(unittest.TestCase):
                                        ([other, None], 1, 'failed')):
             with self.subTest(effects=effects):
                 chapter = self.chapter(f'Chapter {len(effects)}{calls}{status}')
-                events = []
+                events, outcomes = [], iter(effects)
+
+                def run(*_args, chapter, **_kwargs):
+                    error = next(outcomes)
+                    if error is not None:
+                        raise error
+                    save_results(chapter)
+
                 with mock.patch('queue_worker.translator_command', return_value=([], self.root, None)), \
                         mock.patch('queue_worker.bt_adapter.stages', return_value={name: True for name in BT_STAGES}), \
-                        mock.patch('queue_worker.run_translation', side_effect=effects) as translate, \
+                        mock.patch('queue_worker.run_translation', side_effect=run) as translate, \
                         self.assertLogs('comic_sorting', 'INFO') as logs:
                     run_jobs([Job(chapter, 'translate')], dict(bt_path='installed', bt_config=''),
                              str(self.root / 'output'), False, threading.Event(), events.append)
                 self.assertEqual(translate.call_count, calls)
                 self.assertEqual([e[2] for e in events if e[0] == 'status'][-1], status)
                 self.assertEqual(any('job_retry_after_crash' in line for line in logs.output), calls == 2)
+
+    def test_unwritten_results_fail_without_followups_and_restart_the_translator(self):
+        """BT's image writer can hang while pages keep finishing; the textless preprocessing images stay behind."""
+        stuck, partly, fine = (self.chapter(f'Chapter {i}') for i in (1, 2, 3))
+        output, events, sessions = self.root / 'output', [], []
+
+        def run(*_args, chapter, session, **_kwargs):
+            sessions.append(session.close.call_count)
+            if chapter == fine:
+                save_results(chapter)
+            elif chapter == partly:
+                (chapter / 'result/0.png').write_bytes(b'translated page')
+        with mock.patch('queue_worker.translator_command', return_value=([], self.root, None)), \
+                mock.patch('queue_worker.TranslationSession', side_effect=lambda stop: mock.Mock()), \
+                mock.patch('queue_worker.run_translation', side_effect=run):
+            run_jobs([Job(path, 'translate') for path in (stuck, partly, fine)],
+                     dict(bt_path='installed', bt_config='', bt_export=True, bt_cleanup=True),
+                     str(output), True, threading.Event(), events.append)
+        final = {e[1]: e[2:] for e in events if e[0] == 'status'}
+        self.assertEqual([final[i][0] for i in range(3)], ['failed', 'failed', 'done'])
+        self.assertIn('0.png、1.png、2.png', final[0][1])
+        self.assertIn('：1.png、2.png', final[1][1])
+        self.assertEqual(error_info('failed', final[0][1])[0], 'RESULT_INCOMPLETE')
+        self.assertEqual(sessions, [0, 1, 2])  # The hung translator is closed before the next chapter.
+        for path in (stuck, partly):
+            self.assertFalse((path / TRANSLATED).exists())
+            self.assertFalse(output_path_for(output, path.parent, path).exists())
+            self.assertTrue((path / 'mask/keep.png').exists())
+        self.assertTrue(output_path_for(output, fine.parent, fine).exists())
+
+    def test_preprocessed_only_chapter_is_translated_not_exported(self):
+        chapter = self.chapter()
+        self.assertEqual(action_for(chapter, ''), 'export')  # Results without a preprocessing marker.
+        mark_prepared(chapter, [chapter / '0.png'])
+        marker = (chapter / PREPARED_MARKER).stat().st_mtime_ns
+        for image in (chapter / 'result').iterdir():
+            os.utime(image, ns=(marker, marker - 1_000_000_000))
+        self.assertEqual(action_for(chapter, ''), 'translate')
+        for image in (chapter / 'result').iterdir():
+            os.utime(image, ns=(marker, marker + 1_000_000_000))  # Translated or edited afterwards.
+        self.assertEqual(action_for(chapter, ''), 'export')
+
 
 if __name__ == "__main__":
     unittest.main()
