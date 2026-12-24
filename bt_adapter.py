@@ -135,6 +135,8 @@ def preprocessed(chapter, sources):
                                  for source in sources)
 
 
+# Marks BT debug lines that stay out of the log and error details.
+NOISE = "Codex request fingerprints:"
 # BT logs this and then waits forever instead of finishing the folder.
 FATAL = "Image translation pipeline stopped"
 

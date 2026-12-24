@@ -433,6 +433,65 @@ class QueueWorkerTests(unittest.TestCase):
         finally:
             session.close()
 
+    def test_pause_releases_the_idle_translator_and_the_next_chapter_restarts_it(self):
+        import time
+        from queue_worker import TranslationSession
+        script = ("import sys, time\n"
+                  "while True:\n"
+                  "    time.sleep(.6)\n"
+                  "    print('Translation: 100%| | 1/1', flush=True)\n"
+                  "    print('finished translating all dirs', flush=True)\n"
+                  "    if sys.stdin.readline().strip() == 'exit': break\n")
+        args = ([sys.executable, '-u', '-c', script], self.root, None, threading.Event(), lambda *args: None)
+        pause = threading.Event()
+        session = TranslationSession(threading.Event(), pause)
+        try:
+            pause.set()  # Pressed while a chapter runs: that chapter still finishes.
+            self.assertIsNone(run_translation(*args, session=session, chapter=self.chapter('a')))
+            first = session.process
+            self.assertEqual(first.wait(timeout=10), 0)
+            pause.clear()
+            self.assertIsNone(run_translation(*args, session=session, chapter=self.chapter('b')))
+            second = session.process
+            self.assertNotEqual(first.pid, second.pid)
+            time.sleep(.5)
+            self.assertIsNone(second.poll())  # Without a pause the idle translator stays open.
+        finally:
+            session.close()
+
+    def test_noise_lines_stay_out_of_the_log_and_error_details(self):
+        script = ("print('[DEBUG  ] codex:request_chat_completion:1059 - Codex request fingerprints: session=1'); "
+                  "print('[DEBUG  ] other:line:1 - kept')")
+        with self.assertLogs('comic_sorting', 'INFO') as logs, self.assertRaises(RuntimeError) as caught:
+            run_translation([sys.executable, '-u', '-c', script], self.root, None, threading.Event(), lambda *args: None)
+        for text in ('\n'.join(line for line in logs.output if '] BT ' in line), str(caught.exception)):
+            self.assertIn('kept', text)
+            self.assertNotIn('fingerprints', text)
+
+    def test_preparing_deletes_only_the_result_images_it_wrote(self):
+        config = self.root / 'config.json'
+        config.write_text('{}')
+        for written, left in ((('0.png', '1.png', '2.png'), None), (('0.png',), ['1.png', '2.png'])):
+            with self.subTest(written=written):
+                chapter = self.chapter(f'Chapter {len(written)}')
+
+                def run(*_args, chapter, **_kwargs):
+                    (chapter / 'inpainted').mkdir(exist_ok=True)
+                    for name in ('0.png', '1.png', '2.png'):
+                        (chapter / 'inpainted' / name).write_bytes(b'textless page')
+                    for name in written:
+                        (chapter / 'result' / name).write_bytes(b'textless page')
+                events = []
+                with mock.patch('queue_worker.translator_command', return_value=([], self.root, None)), \
+                        mock.patch('queue_worker.run_translation', side_effect=run):
+                    run_jobs([Job(chapter, 'translate')],
+                             dict(bt_path='installed', bt_config=str(config), bt_phase='prepare'),
+                             '', True, threading.Event(), events.append)
+                self.assertEqual([e[2] for e in events if e[0] == 'status'][-1], 'prepared')
+                result = chapter / 'result'
+                self.assertEqual(sorted(p.name for p in result.iterdir()) if result.exists() else None, left)
+                self.assertEqual(len(list((chapter / 'inpainted').iterdir())), 3)
+
     def test_incomplete_normal_exit_preserves_old_results_and_blocks_followups(self):
         chapter = self.chapter()
         output = self.root / 'output'
@@ -637,7 +696,7 @@ class QueueWorkerTests(unittest.TestCase):
             elif chapter == partly:
                 (chapter / 'result/0.png').write_bytes(b'translated page')
         with mock.patch('queue_worker.translator_command', return_value=([], self.root, None)), \
-                mock.patch('queue_worker.TranslationSession', side_effect=lambda stop: mock.Mock()), \
+                mock.patch('queue_worker.TranslationSession', side_effect=lambda *_args: mock.Mock()), \
                 mock.patch('queue_worker.run_translation', side_effect=run):
             run_jobs([Job(path, 'translate') for path in (stuck, partly, fine)],
                      dict(bt_path='installed', bt_config='', bt_export=True, bt_cleanup=True),

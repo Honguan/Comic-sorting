@@ -81,8 +81,10 @@ def translator_command(installation, config, python_path="", chapter=None):
 
 class TranslationSession:
     """Own one translator process and its descendants for a batch."""
-    def __init__(self, stop):
+    def __init__(self, stop, pause=None):
         self.stop = stop
+        self.pause = pause
+        self.lock = threading.Lock()  # Guards last_output between handing over a chapter and releasing BT on pause.
         self.process = None
         self.process_job = None
         self.watcher = None
@@ -94,6 +96,8 @@ class TranslationSession:
     def open(self, command, root, env, chapter, log_context):
         if self.stop.is_set():
             raise RuntimeError("已停止")
+        with self.lock:
+            self.last_output = time.monotonic()
         if self.process is not None and self.process.poll() is None:
             # BT's headless prompt reads the next folder from stdin.
             self.process.stdin.write(bt_adapter.folder(chapter) + "\n")
@@ -156,18 +160,28 @@ class TranslationSession:
             if self.stop.is_set() or self.fatal.is_set() or self.stalled.is_set() or self.process.poll() is not None:
                 self.terminate()
                 return
+            if self.pause is not None and self.pause.is_set():
+                with self.lock:
+                    if self.last_output is None:
+                        logger.info("translator_released_on_pause pid=%s", self.process.pid)
+                        self.request_exit()
+                        self.terminate()
+                        return
+
+    def request_exit(self):
+        try:
+            self.process.stdin.write("exit\n")
+            self.process.stdin.flush()
+            self.process.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     def close(self, graceful=False):
         if self.process is None:
             return
         try:
             if graceful and not self.stop.is_set() and self.process.poll() is None:
-                try:
-                    self.process.stdin.write("exit\n")
-                    self.process.stdin.flush()
-                    self.process.wait(timeout=5)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+                self.request_exit()
         finally:
             self.finished.set()
             self.terminate()
@@ -208,9 +222,10 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
         for line in process.stdout:
             session.last_output = time.monotonic()
             line = redact(ansi.sub("", line).rstrip())
-            if line:
-                logger.info("[%s] BT %s", log_context, line)
-            recent.append(line)
+            if bt_adapter.NOISE not in line:
+                if line:
+                    logger.info("[%s] BT %s", log_context, line)
+                recent.append(line)
             if bt_adapter.FINISHED in line:
                 completed = True
                 if not owned:
@@ -278,6 +293,19 @@ def run_translation(command, root, env, stop, progress, log_context="", timing=N
             session.close()
 
 
+def remove_textless_results(path, old_results, job_id):
+    """Delete the result images this preprocessing run wrote: copies of `inpainted` that translation writes again."""
+    results = translation_status(path)[1]
+    try:
+        for image in results:
+            if old_results.get(image) != (image.stat().st_size, image.stat().st_mtime_ns):
+                image.unlink()
+        if results and not any(results[0].parent.iterdir()):
+            results[0].parent.rmdir()
+    except OSError as error:
+        logger.warning("[%s] textless_results_kept error=%s", job_id, error)
+
+
 def translate_job(job, index, path, settings, session, phase, stop, emit, job_id):
     """Run one translation or preprocessing pass over a whole chapter.
 
@@ -336,6 +364,7 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
         if not bt_adapter.preprocessed(path, sources):
             raise RuntimeError("尚未完成前處理，或來源／前處理成果已變更；請先跑前處理")
         mark_prepared(path, sources)
+        remove_textless_results(path, old_results, job_id)
         emit(("status", index, "prepared", ""))
         return None
     status, results = translation_status(path)
@@ -461,7 +490,7 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
             raise RuntimeError("已停止；未執行此項目的後續動作")
         emit(("stage", "匯出", int(count * 100 / total), name))
 
-    session = TranslationSession(stop) if phase or sum(job.action == "translate" for job in jobs) > 1 else None
+    session = TranslationSession(stop, pause) if phase or sum(job.action == "translate" for job in jobs) > 1 else None
     failed_paths = set()
     run_id = uuid.uuid4().hex[:10]
     logger.info("[%s] queue_start jobs=%s export=%s cleanup=%s", run_id, len(jobs),

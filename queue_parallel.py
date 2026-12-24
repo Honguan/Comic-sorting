@@ -3,6 +3,7 @@ from datetime import datetime
 import threading
 import time
 
+from app_logging import logger
 from comic_core import image_files
 from queue_markers import prepared
 from queue_phases import run_phased_jobs
@@ -66,11 +67,13 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
         if pause is not None and pause.is_set() and not any(active.values()) and not stop.is_set():
             if paused_at is None:
                 paused_at = time.monotonic()
+                logger.info('parallel_paused')
                 emit(('paused', paused_at))
         elif paused_at is not None:
             duration = time.monotonic() - paused_at
             paused_seconds += duration
             paused_at = None
+            logger.info('parallel_resume pause_seconds=%.3f stopped=%s', duration, stop.is_set())
             emit(('resumed', duration))
 
     def worker(phase, slot):
@@ -182,7 +185,6 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                             before_job=before_prepare if phase == 'prepare' else before)
         except Exception as error:
             stop.set()
-            from app_logging import logger
             logger.exception('parallel_phase_failed phase=%s', phase)
             # Keep the raw message: queue_errors classifies it, and UNKNOWN_ERROR when nothing matches.
             message = '{0}流程異常中止：{1}: {2}'.format(
