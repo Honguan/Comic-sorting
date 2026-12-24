@@ -1,6 +1,6 @@
 """Disk-backed chapter checkpoints: preprocessing and clean-translation markers."""
 import bt_adapter
-from comic_core import PREPARED_MARKER as MARKER, TRANSLATED_MARKER as TRANSLATED, load_json, save_json
+from comic_core import PREPARED_MARKER as MARKER, TRANSLATED_MARKER as TRANSLATED, UNFINISHED_MARKER as UNFINISHED, load_json, save_json
 
 READY = ("pending", "prepared", "skipped")
 
@@ -31,6 +31,19 @@ def mark_prepared(path, sources):
 
 def invalidate_prepared(path):
     (path / MARKER).unlink(missing_ok=True)
+
+
+def mark_unfinished(path):
+    """BT is about to rewrite this chapter: its result images are not a translation until a run ends cleanly."""
+    (path / UNFINISHED).touch()
+
+
+def clear_unfinished(path):
+    (path / UNFINISHED).unlink(missing_ok=True)
+
+
+def unfinished(path):
+    return (path / UNFINISHED).exists()
 
 
 def only_preprocessed(path, results):

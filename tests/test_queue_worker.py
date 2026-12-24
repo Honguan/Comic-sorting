@@ -713,6 +713,37 @@ class QueueWorkerTests(unittest.TestCase):
             self.assertTrue((path / 'mask/keep.png').exists())
         self.assertTrue(output_path_for(output, fine.parent, fine).exists())
 
+    def test_full_disk_stops_the_queue_even_when_the_translator_reports_the_folder_finished(self):
+        message = 'OSError: 1048576 requested and 0 written'
+        for effect in (RuntimeError(message), translating(message)):
+            with self.subTest(effect=effect):
+                chapters = [self.chapter(f'{type(effect).__name__} {i}') for i in (1, 2)]
+                stop, events = threading.Event(), []
+                with mock.patch('queue_worker.translator_command', return_value=([], self.root, None)), \
+                        mock.patch('queue_worker.run_translation', side_effect=effect) as translate:
+                    run_jobs([Job(path, 'translate') for path in chapters], dict(bt_path='installed', bt_config=''),
+                             '', True, stop, events.append)
+                translate.assert_called_once()
+                self.assertTrue(stop.is_set())
+                self.assertEqual([e[1:3] for e in events if e[0] == 'status'], [(0, 'running'), (0, 'failed')])
+
+    def test_interrupted_or_faulty_runs_are_translated_again_not_exported(self):
+        for phase, effect in ((None, translating('[ERROR  ] trans_llm: failed')),
+                              ('prepare', RuntimeError('BallonsTranslator 未成功完成（exit=1）'))):
+            with self.subTest(phase=phase):
+                chapter = self.chapter(f'Chapter {phase}')
+                config = self.root / 'config.json'
+                config.write_text('{}')
+                settings = dict(bt_path='installed', bt_config=str(config), bt_phase=phase)
+                with mock.patch('queue_worker.translator_command', return_value=([], self.root, None)):
+                    with mock.patch('queue_worker.run_translation', side_effect=effect):
+                        run_jobs([Job(chapter, 'translate')], settings, '', True, threading.Event(), lambda event: None)
+                    self.assertEqual(action_for(chapter, ''), 'translate')
+                    with mock.patch('queue_worker.run_translation', side_effect=translating()):
+                        run_jobs([Job(chapter, 'translate')], dict(settings, bt_phase=None), '', True,
+                                 threading.Event(), lambda event: None)
+                self.assertEqual(action_for(chapter, ''), 'export')
+
     def test_preprocessed_only_chapter_is_translated_not_exported(self):
         chapter = self.chapter()
         self.assertEqual(action_for(chapter, ''), 'export')  # Results without a preprocessing marker.

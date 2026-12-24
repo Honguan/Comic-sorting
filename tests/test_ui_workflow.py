@@ -377,6 +377,36 @@ class WorkflowTests(SharedTkTestCase):
         self.assertAlmostEqual((entry['due'] - datetime.now()).total_seconds(), 0, delta=5)
         self.assertIn('a@example.com', q.label.get())
 
+    def test_a_pressed_pause_keeps_a_quota_stop_from_resuming_by_itself(self):
+        q = self.app.translation_queue
+        self.addCleanup(q.scheduler.entries.clear)
+        self.signed_in_accounts()
+        job = Job(self.chapter('Chapter 1'), 'translate', 'failed', 'Codex turn failed: You have hit your usage limit')
+        q.quota_resume_hours.set('2')
+        q.active_jobs, q.running, q.run_account = (job,), True, ''
+        q.run_accounts, q.job_slots = [''], {}
+        q.pause_requested.set()
+        with mock.patch.object(self.app, 'refresh_series'):
+            q.finish_run()
+        self.assertEqual(q.scheduler.entries, [])
+        self.assertFalse(q.pause_requested.is_set())
+        self.assertEqual(job.status, 'pending')
+        self.assertIn('佇列已停止', q.label.get())
+
+    def test_full_disk_names_the_reason_and_keeps_the_chapter_waiting(self):
+        q = self.app.translation_queue
+        job = Job(self.chapter('Chapter 1'), 'translate', 'failed', '[Errno 28] No space left on device')
+        for jobs, left_out, text in (((job,), 0, '佇列已停止'), ((), 3, '3 章')):
+            with self.subTest(left_out=left_out):
+                q.active_jobs, q.running, q.space_left_out = jobs, True, left_out
+                with mock.patch.object(self.app, 'refresh_series'), mock.patch.object(q, 'notify_run') as notify:
+                    q.finish_run()
+                self.assertIn('磁碟空間不足', q.label.get())
+                self.assertIn(text, q.label.get())
+                notify.assert_called_once_with(q.label.get(), False)
+        self.assertEqual(job.status, 'pending')
+        q.space_left_out = 0
+
     def signed_in_accounts(self):
         """Two added accounts plus the BT config's own, all signed in (BT's credential file exists)."""
         q = self.app.translation_queue

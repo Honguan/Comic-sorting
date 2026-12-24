@@ -1,5 +1,6 @@
 """Queue entry point and the parallel workflow: two phase workers joined through chapter checkpoints."""
 from datetime import datetime
+import shutil
 import threading
 import time
 
@@ -12,7 +13,17 @@ from queue_worker import run_jobs
 # BT's Codex token refresh has no cross-process lock; spacing out chapter starts makes
 # concurrent refreshes (refresh_token_reused) less likely.
 STAGGER_SECONDS = 5
+SPACE_POLL_SECONDS = 1
 FAILED = ("failed", "cancelled", "blocked")
+# Preprocessing waits while the drive has less than this; translation goes on and frees space through cleanup.
+MIN_FREE_BYTES = 20 * 1024 ** 3
+
+
+def low_space(path):
+    try:
+        return shutil.disk_usage(path).free < MIN_FREE_BYTES
+    except OSError:
+        return False
 
 
 def run_queue(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint=None, blocked_jobs=()):
@@ -21,6 +32,24 @@ def run_queue(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoin
     if workflow == "parallel" or (workflow == "translate" and settings.get("bt_translate_workers", 1) > 1):
         return run_parallel_jobs(jobs, settings, output, skip, stop, emit, pause=pause, checkpoint=checkpoint,
                                  blocked_jobs=blocked_jobs, prepare=workflow == "parallel")
+    if workflow == "prepare":
+        left_out = 0
+
+        def before_prepare(index):
+            nonlocal left_out
+            path = jobs[index].path
+            if not low_space(path) or prepared(path, image_files(path)):
+                return True
+            left_out += 1
+            return False
+
+        def forward(event):
+            if event == ("done",) and left_out:
+                emit(("space_left_out", left_out))
+            emit(event)
+
+        return run_phased_jobs(jobs, settings, output, skip, stop, forward, pause=pause, checkpoint=checkpoint,
+                               blocked_jobs=blocked_jobs, before_job=before_prepare)
     runner = run_jobs if workflow == "normal" else run_phased_jobs  # Unknown names fail there.
     return runner(jobs, settings, output, skip, stop, emit, pause=pause, checkpoint=checkpoint, blocked_jobs=blocked_jobs)
 
@@ -61,6 +90,7 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
     next_start = 0
     paused_at = None
     paused_seconds = 0
+    left_out = 0  # Chapters left pending because the drive was nearly full.
 
     def update_pause():
         nonlocal paused_at, paused_seconds
@@ -117,9 +147,34 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                 return False
             return not (delay > 0 and stop.wait(delay)) and result
 
+        def wait_for_space(index):
+            """Wait until the drive has room; False when no earlier chapter is left that could free some."""
+            with lock:
+                active[key] = False
+                update_pause()
+            logger.warning('prepare_waiting_for_space path=%s', jobs[index].path)
+            emit(('phase_event', phase, ('hold', '磁碟空間不足，暫緩')))
+            while not stop.wait(SPACE_POLL_SECONDS):
+                if not low_space(jobs[index].path):
+                    return True
+                with lock:
+                    if all(states.get(i) != 'prepared' or i in outcomes for i in range(index)):
+                        return False
+            return False
+
         def before_prepare(index):
+            nonlocal left_out
             go = before(index)
             path = jobs[index].path
+            while go is True and low_space(path) and not prepared(path, image_files(path)):
+                if not wait_for_space(index):
+                    if not stop.is_set():
+                        with lock:
+                            left_out += 1
+                            states[index] = 'left_out'
+                            ready[index].set()
+                    return False
+                go = before(index)
             if go is True and prepared(path, image_files(path)):
                 # Restarts revisit thousands of prepared chapters; skip the run and its two checkpoints.
                 with lock:
@@ -140,7 +195,8 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     for index in terminals:
                         (ready if phase == 'prepare' else consumed)[index].set()
                     terminals.clear()
-                    active[key] = False
+                    if key not in running:
+                        active[key] = False
                 update_pause()
             return not stop.is_set()
 
@@ -224,6 +280,9 @@ def run_parallel_jobs(jobs, settings, output, skip, stop, emit, *, pause=None,
                     thread.join()
         if paused_at is not None:
             paused_seconds += time.monotonic() - paused_at
+        if left_out:
+            logger.warning('prepare_left_out_for_space chapters=%s', left_out)
+            emit(('space_left_out', left_out))
         emit(('run_time', started, datetime.now().astimezone().isoformat(timespec='seconds'),
               time.monotonic() - clock - paused_seconds))
         emit(('done',))

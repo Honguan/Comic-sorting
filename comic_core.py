@@ -21,6 +21,7 @@ WEBP_QUALITY = 90  # Visually lossless for translated pages at a fraction of PNG
 WORK_FOLDER_NAMES = {"mask", "inpainted"}
 PREPARED_MARKER = ".comic-sorting-prepared.json"
 TRANSLATED_MARKER = ".comic-sorting-translated.json"
+UNFINISHED_MARKER = ".comic-sorting-unfinished"
 FOLDER_KINDS = {"chapter": "單一章節", "merged": "整合資料夾"}
 
 
@@ -343,7 +344,7 @@ def clear_work_folders(root, komga_root=None, include_result=False):
             failed.add(chapter)
     for chapter in cleaned - failed:
         # Leave the chapter as it was before translation: the markers describe files that are gone now.
-        files = [chapter / PREPARED_MARKER]
+        files = [chapter / PREPARED_MARKER, chapter / UNFINISHED_MARKER]
         if include_result:
             if chapter not in checked:
                 try:

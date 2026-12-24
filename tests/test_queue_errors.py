@@ -8,6 +8,7 @@ class QueueErrorTests(unittest.TestCase):
     def test_real_diagnostics_distinguish_causes_from_wrappers(self):
         cases = (
             ('CodexSignInRequiredError: Sign in to Codex', 'LLM_AUTH'),
+            ('OSError: 1048576 requested and 0 written', 'DISK_FULL'),
             ('[ERROR  ] codex_account:show_codex_sign_in_required:26 - Sign in with ChatGPT to use Codex.\n'
              '[INFO   ] module_manager:_imgtrans_pipeline_impl:1329 - Image translation pipeline stopped by user', 'LLM_AUTH'),
             ('This Codex model is unavailable.', 'LLM_MODEL'),

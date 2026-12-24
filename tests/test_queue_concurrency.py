@@ -178,6 +178,69 @@ class ConcurrencyTests(unittest.TestCase):
         self.assertEqual(sorted(final.values()), ['cancelled'] * 3)
         self.assertEqual(events[-1], ('done',))
 
+    def test_low_space_holds_preprocessing_until_translation_frees_some(self):
+        self.artifacts(self.jobs[0].path)
+        mark_prepared(self.jobs[0].path, [self.jobs[0].path / '[1].png'])
+        with patch('queue_parallel.low_space', side_effect=lambda path: not self.translated), \
+                patch('queue_parallel.SPACE_POLL_SECONDS', .02):
+            events = self.run_mode('parallel', workers=2)
+        self.assert_all_done_once(events)
+        self.assertTrue(any(e[0] == 'phase_event' and e[2][0] == 'hold' for e in events))
+        self.assertFalse(any(e[0] == 'space_left_out' for e in events))
+
+    def test_low_space_leaves_unprepared_chapters_pending_and_translates_prepared_ones(self):
+        for job in self.jobs[3:]:
+            self.artifacts(job.path)
+            mark_prepared(job.path, [job.path / '[1].png'])
+        with patch('queue_parallel.low_space', return_value=True), patch('queue_parallel.SPACE_POLL_SECONDS', .02):
+            events = self.run_mode('parallel', workers=2)
+            self.assertEqual(sorted(self.translated), ['Chapter 4', 'Chapter 5'])
+            self.assertEqual({e[1] for e in self.statuses(events)}, {3, 4})
+            self.assertIn(('space_left_out', 3), events)
+            for job in self.jobs[3:]:
+                self.assertTrue((job.path / 'result/[1].png').exists())
+            prepare_only = self.run_mode('prepare')
+        self.assertIn(('space_left_out', 3), prepare_only)
+        self.assertFalse((self.jobs[0].path / 'inpainted').exists())
+
+    def test_pause_waits_for_a_chapter_whose_start_checkpoint_closed_the_previous_one(self):
+        for job in self.jobs[:2]:
+            self.artifacts(job.path)
+            mark_prepared(job.path, [job.path / '[1].png'])
+        pause, stop, preparing, events, early = threading.Event(), threading.Event(), threading.Event(), [], []
+
+        def execute(command, root, env, stopping, progress, **kw):
+            path = Path(command[0])
+            if phase_of(command) == 'prepare':
+                preparing.set()
+                pause.wait(5)
+                self.artifacts(path)
+                return
+            if path == self.jobs[1].path:
+                self.assertTrue(preparing.wait(5))
+                pause.set()
+                time.sleep(.6)
+                early.extend(e for e in events if e[0] == 'paused')
+            self.translate(path, command[1])
+
+        def emit(event):
+            events.append(event)
+            if event[0] == 'paused':
+                pause.clear()
+                stop.set()
+
+        def checkpoint():
+            time.sleep(.05)
+            return True
+        with patch('queue_worker.TranslationSession', side_effect=lambda *a: Mock()), \
+             patch('queue_worker.translator_command', side_effect=lambda root, config, python, chapter, **kw:
+                   ([str(chapter), config], self.root, None)), \
+             patch('queue_worker.run_translation', side_effect=execute):
+            run_queue(self.jobs, dict(bt_path='installed', bt_config=str(self.config), bt_workflow='parallel'), '', True,
+                      stop, emit, pause=pause, checkpoint=checkpoint)
+        self.assertEqual(early, [])
+        self.assertEqual(sum(e[0] == 'paused' for e in events), 1)
+
     def test_quota_stops_all_workers_and_leaves_the_rest_pending(self):
         self.prepare_all()
         stop, started = threading.Event(), threading.Barrier(3, timeout=3)

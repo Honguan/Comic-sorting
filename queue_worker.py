@@ -15,8 +15,8 @@ from app_logging import logger, log_path, redact
 from comic_core import (chapter_export_verified, clear_work_folders, remove_completed_series, duplicate_stems, broken_images,
                         export_chapter, image_files, load_export_state, save_export_record, translation_status, translations_complete)
 from queue_errors import error_info
-from queue_markers import (invalidate_prepared, invalidate_translated, mark_prepared, mark_translated,
-                           only_preprocessed, prepared, translated)
+from queue_markers import (clear_unfinished, invalidate_prepared, invalidate_translated, mark_prepared, mark_translated,
+                           mark_unfinished, only_preprocessed, prepared, translated, unfinished)
 import bt_adapter
 
 
@@ -63,8 +63,8 @@ def action_for(path, komga_root, picked=False, state=None):
     `state` is the Komga export record, read here when not given.
     """
     status, results = translation_status(path)
-    if status == "可匯出" and not only_preprocessed(path, results):
-        return "export"
+    if status == "可匯出":
+        return "translate" if unfinished(path) or only_preprocessed(path, results) else "export"
     if not picked and str(komga_root).strip():
         try:
             chapter_export_verified(path, komga_root, load_export_state(komga_root)
@@ -342,6 +342,7 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
     if not any(enabled.values()):
         raise ValueError("請至少啟用一個 BallonsTranslator 處理階段")
     emit(("bt_reset", len(sources), enabled))
+    mark_unfinished(path)
     if any(enabled[name] for name in ("Text Detection", "OCR", "Inpaint")):
         invalidate_prepared(path)
     if phase != "prepare":
@@ -358,6 +359,8 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
         bt_adapter.release(path)
     diagnostic = diagnostic if isinstance(diagnostic, str) else None
     completion_note = diagnostic or ""
+    if diagnostic and error_info("failed", diagnostic)[0] == "DISK_FULL":
+        raise RuntimeError(diagnostic)
     if phase == "prepare":
         if completion_note or stop.is_set():
             raise RuntimeError(completion_note or "已停止")
@@ -386,6 +389,7 @@ def translate_job(job, index, path, settings, session, phase, stop, emit, job_id
         logger.info("[%s] run_warning export_cleanup_skipped", job_id)
     if whole_chapter:
         mark_translated(path, sources)
+        clear_unfinished(path)
     logger.info("[%s] result_verified sources=%s results=%s", job_id, len(sources), len(results))
     return whole_chapter, completion_note, diagnostic, results[0].parent
 
@@ -394,6 +398,7 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
     """Export and clean up after the main step, then report the job's final status."""
     whole_chapter, completion_note, diagnostic, result_path = outcome
     action = job.action
+    exported = False
     if stop.is_set():
         raise RuntimeError("已停止")
     if whole_chapter and job.should_export(settings.get("bt_export", False)):
@@ -417,6 +422,8 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
                     progress=export_progress and (lambda count, total: export_progress(count, total, path.name)))
                 save_export_record(target, state, f"{path.parent.name}/{path.name}")
                 result_path = archive
+                exported = True
+                clear_unfinished(path)
                 logger.info("[%s] export_%s output=%s", job_id, export_action, archive)
                 emit(("stage", "匯出", 100, path.name))
     if stop.is_set():
@@ -438,13 +445,17 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
             upload_failed = True
             logger.warning("[%s] gcs_upload_failed object=%s error=%s", job_id, name, redact(str(error)))
             completion_note = "\n".join(filter(None, (completion_note, "上傳失敗，已保留快取、result 與 CBZ：{0}".format(redact(str(error))))))
+    cleaned = True
     if not upload_failed and (action == "cleanup" or (whole_chapter and settings.get("bt_cleanup", False) and action in ("translate", "export"))):
         with EXPORT_STATE_LOCK:  # Reads the export records and the CBZ another chapter may be replacing.
             folders, removed, errors = clear_work_folders(path, output, include_result=settings.get("bt_cleanup_result", False))
         logger.info("[%s] cleanup_result folders=%s removed=%s errors=%s", job_id, folders, removed, errors)
         if errors:
-            raise RuntimeError("\n".join(errors))
-    if not upload_failed and whole_chapter and settings.get("bt_remove_series", False) and action in ("translate", "export", "cleanup"):
+            if not exported:
+                raise RuntimeError("\n".join(errors))
+            cleaned = False
+            completion_note = "\n".join(filter(None, (completion_note, "已匯出，但清理未完成：", *errors)))
+    if cleaned and not upload_failed and whole_chapter and settings.get("bt_remove_series", False) and action in ("translate", "export", "cleanup"):
         try:
             root = settings.get("manga_root", "")
             # A chapter directly under the manga root would make the root itself the "series".
@@ -457,19 +468,22 @@ def complete_job(job, index, path, outcome, settings, output, skip, stop, emit, 
         except Exception as error:
             # An unfinished series is the normal case: keep the job successful and log why.
             logger.info("[%s] series_kept path=%s reason=%s", job_id, path.parent, redact(str(error)))
-    if gcs and not upload_failed and gcs["delete"]:
+    if cleaned and gcs and not upload_failed and gcs["delete"]:
         archive = Path(result_path)
-        with EXPORT_STATE_LOCK:  # Another chapter of the series may be creating its CBZ in this folder.
-            archive.unlink()  # Verified in the cloud; cleanup above already used the local copy.
-            try:
-                archive.parent.rmdir()  # Only when the series folder in Komga is now empty.
-            except OSError:
-                pass
-        logger.info("[%s] gcs_local_deleted path=%s", job_id, archive)
-        # The CBZ now lives only in the bucket: point at its Komga folder, or at nothing.
-        result_path = archive.parent if archive.parent.is_dir() else None
-    if stop.is_set():
-        raise RuntimeError("已停止")
+        try:
+            with EXPORT_STATE_LOCK:  # Another chapter of the series may be creating its CBZ in this folder.
+                archive.unlink()  # Verified in the cloud; cleanup above already used the local copy.
+                try:
+                    archive.parent.rmdir()  # Only when the series folder in Komga is now empty.
+                except OSError:
+                    pass
+        except OSError as error:
+            logger.warning("[%s] gcs_local_kept path=%s error=%s", job_id, archive, error)
+            completion_note = "\n".join(filter(None, (completion_note, "已上傳，但本機 CBZ 無法刪除：{0}".format(error))))
+        else:
+            logger.info("[%s] gcs_local_deleted path=%s", job_id, archive)
+            # The CBZ now lives only in the bucket: point at its Komga folder, or at nothing.
+            result_path = archive.parent if archive.parent.is_dir() else None
     warning = upload_failed or (action == "translate" and isinstance(diagnostic, str) and diagnostic)
     emit(("status", index, "done_warning" if warning else "done", completion_note))
     if action == "translate" and result_path is not None:
@@ -515,7 +529,7 @@ def run_jobs(jobs, settings, output, skip, stop, emit, *, pause=None, checkpoint
                      status, action, path, code, reason, exc_info=error)
         failed_paths.add(path)
         emit(("status", index, status, redact(str(error))))
-        if code in ("LLM_QUOTA", "LLM_AUTH"):
+        if code in ("LLM_QUOTA", "LLM_AUTH", "DISK_FULL"):
             # Every later chapter would fail the same way: keep this diagnostic and leave them pending.
             stop.set()
             logger.error("[%s] queue_stopped error_code=%s reason=%s", run_id, code, reason)

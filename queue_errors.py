@@ -26,7 +26,7 @@ ERRORS = (
     ('SYSTEM_MEMORY', '系統記憶體不足', r'MemoryError|cannot allocate memory|not enough memory|\[WinError (?:8|14|1455)\]'),
     ('ENV_DEPENDENCY', 'Python 套件或 DLL 載入失敗', r'ModuleNotFoundError|ImportError|DLL load failed|No module named|\[WinError 193\]'),
     ('IMAGE_READ', '圖片損壞、格式不支援或無法讀取', r'Unable to read (?:page )?image:|cannot identify image file|UnidentifiedImageError|image file is truncated|broken data stream when reading image'),
-    ('DISK_FULL', '磁碟空間不足', r'No space left on device|disk (?:is )?full|\[Errno 28\]|\[WinError (?:39|112)\]'),
+    ('DISK_FULL', '磁碟空間不足', r'No space left on device|\d+ requested and \d+ written|disk (?:is )?full|\[Errno 28\]|\[WinError (?:39|112)\]'),
     ('FILE_LOCKED', '檔案正在被其他程式使用', r'\[WinError (?:32|33)\]|used by another process|sharing violation'),
     ('FILE_PERMISSION', '檔案存取權限不足', r'PermissionError|Permission denied|Access is denied|\[WinError 5\]'),
     ('FILE_MISSING', '檔案或資料夾不存在', r'FileNotFoundError|No such file or directory|\[WinError (?:2|3)\]'),

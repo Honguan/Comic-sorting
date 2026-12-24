@@ -137,6 +137,40 @@ class SeriesCleanupTests(unittest.TestCase):
         from comic_core import load_export_state
         self.assertTrue(load_export_state(self.output, strict=True))  # the export record was saved
 
+    def test_uploaded_chapter_is_done_even_when_cleanup_is_stopped_or_a_file_is_locked(self):
+        import comic_core
+        from queue_markers import TRANSLATED, mark_translated
+        settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True,
+                        gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+        real_clear, real_unlink = comic_core.clear_work_folders, Path.unlink
+        archive = self.output / 'Series' / 'Chapter 1.cbz'
+        chapter = self.chapters[0]
+        for scenario in ('stop', 'locked mask', 'locked cbz'):
+            with self.subTest(scenario=scenario):
+                for folder in ('result', 'mask'):
+                    (chapter / folder).mkdir(exist_ok=True)
+                    (chapter / folder / '1.png').write_bytes(b'image')
+                mark_translated(chapter, [chapter / '1.png'])
+                stop, events = threading.Event(), []
+
+                def clear(*args, **kwargs):
+                    if scenario == 'stop':
+                        stop.set()
+                    return real_clear(*args, **kwargs)
+
+                def unlink(path, *args, **kwargs):
+                    if (scenario == 'locked mask' and path.parent.name == 'mask') or (
+                            scenario == 'locked cbz' and path.name == 'Chapter 1.cbz'):
+                        raise PermissionError(13, 'used by another process')
+                    return real_unlink(path, *args, **kwargs)
+                with mock.patch('gcs_client.upload_verified'), mock.patch('queue_worker.clear_work_folders', side_effect=clear), \
+                        mock.patch.object(Path, 'unlink', unlink):
+                    run_jobs([Job(chapter, 'export')], settings, str(self.output), False, stop, events.append)
+                status = [e for e in events if e[0] == 'status'][-1]
+                self.assertEqual(status[2], 'done')
+                self.assertEqual('used by another process' in status[3], scenario != 'stop')
+                self.assertEqual(archive.exists(), scenario != 'stop')
+
     def test_queue_clears_result_and_recycles_finished_series(self):
         self.export(self.chapters[0])
         (self.chapters[1] / 'result').mkdir()

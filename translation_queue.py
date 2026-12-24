@@ -92,6 +92,7 @@ class TranslationQueue(CodexAccountsPanel):
         self.progress_shown = False
         self.stop = threading.Event()
         self.pause_requested = threading.Event()
+        self.space_left_out = 0  # Chapters the current run did not preprocess because the drive was nearly full.
         self.paused_at = None
         self.running = False
         self.started_at = None
@@ -1446,6 +1447,7 @@ class TranslationQueue(CodexAccountsPanel):
         self.pause_requested.clear()
         self.paused_at = None
         self.app.set_manga_busy(True)
+        self.space_left_out = 0
         self.app.show_tab(self.queue_tab)
         self.total.configure(maximum=len(self.active_jobs))
         self.set_total(0)
@@ -1592,6 +1594,11 @@ class TranslationQueue(CodexAccountsPanel):
             elif event[0] == "job_time" and self.history_run is not None:
                 self.history_run['jobs'][event[1]].update(started_at=event[2], finished_at=event[3], elapsed_seconds=event[4])
                 self.notify_job(event[1])
+            elif event[0] == "hold":
+                self.phase_jobs[phase] = event[1]
+                self.show_phase_label()
+            elif event[0] == "space_left_out":
+                self.space_left_out = event[1]
             elif event[0] == "run_time":
                 if self.history_run is not None:
                     self.history_run.update(started_at=event[1], finished_at=event[2], elapsed_seconds=event[3])
@@ -1675,6 +1682,7 @@ class TranslationQueue(CodexAccountsPanel):
 
     def finish_run(self):
         """Record the outcome, release the library and refresh only the series this run touched."""
+        paused = self.pause_requested.is_set()
         outcome, message = run_outcome([job.status for job in self.active_jobs], self.stop.is_set(), self.failure)
         try:
             if self.history_run is not None:
@@ -1695,8 +1703,15 @@ class TranslationQueue(CodexAccountsPanel):
         codes = [(job, error_info(job.status, job.error)[0]) for job in self.active_jobs if job.status == "failed"]
         quota = [job for job, code in codes if code == "LLM_QUOTA"]
         auth = [job for job, code in codes if code == "LLM_AUTH"]
+        disk = [job for job, code in codes if code == "DISK_FULL"]
         hours = self.resume_hours()
         switched = False
+        if disk or self.space_left_out:
+            message = "磁碟空間不足，" + ("佇列已停止；請清出空間後再開始" if disk else
+                                  "{0} 章沒有前處理，留在待執行".format(self.space_left_out))
+            for job in disk:
+                self.reset_status(job)
+            self.render()
         if quota or auth:
             # The accounts these translators used wait (or need signing in again); a usable one continues at once.
             runs, slots = self.run_accounts, self.job_slots
@@ -1719,7 +1734,8 @@ class TranslationQueue(CodexAccountsPanel):
                              if (mark == codex_accounts.RELOGIN) == bool(auth))
             reason = "「{0}」{1}".format(names, "登入失效" if auth else "額度用完")
             message = reason + ("，請重新登入後再開始" if auth else "，佇列已停止")
-        if switched or (quota and not auth and hours):
+        resumes = not paused and (switched or bool(quota and not auth and hours))
+        if resumes:
             due = self.scheduler.add_resume([job for job in self.active_jobs if job.status in READY],
                                             0 if switched else hours)
             message = (reason + "，已換成「{0}」並立即續跑".format(self.accounts[self.active_account]) if switched
@@ -1727,7 +1743,7 @@ class TranslationQueue(CodexAccountsPanel):
             logger.info("queue_account_resume_scheduled auth=%s hours=%s switched=%s due=%s", bool(auth), hours,
                         switched, due.isoformat(timespec="minutes"))
         self.label.set(message)
-        self.notify_run(message if quota or auth else None, switched or bool(quota and not auth and hours))
+        self.notify_run(message if quota or auth or disk or self.space_left_out else None, resumes)
         self.app.save_settings()
         if self.app.base_path.get():
             self.app.refresh_series({job.path.parent for job in self.active_jobs})
