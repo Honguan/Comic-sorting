@@ -50,6 +50,18 @@ class CleanupSafetyTests(unittest.TestCase):
                 self.assertTrue(errors)
                 self.assert_preserved()
 
+    def test_unexported_chapters_are_listed_as_kept_and_real_problems_stay_errors(self):
+        kept = []
+        self.assertEqual(clear_work_folders(self.chapter, self.output, kept=kept), (2, 0, []))
+        self.assertEqual({folder.parent for folder in kept}, {self.chapter})
+        self.assertEqual(len(kept), 2)
+        archive, _ = self.exported()
+        archive.write_bytes(b'changed')
+        kept.clear()
+        self.assertEqual(len(clear_work_folders(self.chapter, self.output, kept=kept)[2]), 1)
+        self.assertEqual(kept, [])
+        self.assert_preserved()
+
     def test_verified_export_cleans_only_work_contents(self):
         archive, _ = self.exported()
         original_archive = archive.read_bytes()

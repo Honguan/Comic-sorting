@@ -88,6 +88,15 @@ def broken_images(images):
     return broken
 
 
+def missing_pages(images):
+    """Page numbers absent from 1 to the last page; empty unless every name is a plain page number."""
+    names = [path.stem for path in images]
+    if not all(name.isdecimal() and len(name) <= 4 for name in names):
+        return []
+    pages = {int(name) for name in names}
+    return [page for page in range(1, max(pages, default=0)) if page not in pages]
+
+
 def image_count(folder):
     folder = Path(folder)
     if not folder.is_dir():
@@ -214,6 +223,10 @@ def delete_manga_folder(folder, root):
     recycle_folder(folder)
 
 
+class NotExported(ValueError):
+    """The chapter has no complete translation or matching export yet, so its work files stay."""
+
+
 def validate_cleanup_export(chapter, komga_root, state):
     """Require a complete, unchanged export before removing preprocessing data."""
     if not komga_root:
@@ -221,7 +234,7 @@ def validate_cleanup_export(chapter, komga_root, state):
     chapter, komga_root = Path(chapter), Path(komga_root).resolve()
     status, images = translation_status(chapter)
     if status != "可匯出":
-        raise ValueError("尚未完整翻譯，保留前處理資料")
+        raise NotExported("尚未完整翻譯，保留前處理資料")
     archive = output_path_for(komga_root, chapter.parent, chapter)
     record = state.get(f"{chapter.parent.name}/{chapter.name}", {})
     if (not isinstance(record, dict) or not isinstance(record.get("source"), str)
@@ -229,7 +242,7 @@ def validate_cleanup_export(chapter, komga_root, state):
             or Path(record["source"]).resolve() != images[0].parent.resolve()
             or Path(record["output"]).resolve() != archive.resolve()
             or record.get("fingerprint") != source_fingerprint(images)["fingerprint"]):
-        raise ValueError("未找到相符的匯出紀錄，保留前處理資料")
+        raise NotExported("未找到相符的匯出紀錄，保留前處理資料")
     _check_cleanup_path(archive, komga_root)
     info = archive.stat()
     archive_stat = [info.st_size, info.st_mtime_ns]
@@ -258,7 +271,11 @@ def validate_cleanup_export(chapter, komga_root, state):
     return info.st_mtime_ns
 
 
-def clear_work_folders(root, komga_root=None, include_result=False):
+def clear_work_folders(root, komga_root=None, include_result=False, kept=None):
+    """Delete work folders of exported chapters; returns (folders found, items removed, errors).
+
+    With a `kept` list, folders of chapters not exported yet are added to it instead of reported as errors.
+    """
     root = Path(root)
     root_resolved = root.resolve()
     targets = []
@@ -292,7 +309,7 @@ def clear_work_folders(root, komga_root=None, include_result=False):
     except (OSError, ValueError) as error:
         return len(targets), 0, [str(error)]
     checked = {}
-    cleaned, failed = set(), set()
+    cleaned, failed, waiting = set(), set(), set()
     for folder in targets:
         chapter = folder.parent
         try:
@@ -307,8 +324,13 @@ def clear_work_folders(root, komga_root=None, include_result=False):
                     checked[chapter] = validate_cleanup_export(chapter, komga_root, state)
                 except (OSError, ValueError, zipfile.BadZipFile) as error:
                     checked[chapter] = None
-                    errors.append(f"{chapter}: {error}")
+                    if kept is not None and isinstance(error, NotExported):
+                        waiting.add(chapter)
+                    else:
+                        errors.append(f"{chapter}: {error}")
             if checked[chapter] is None:
+                if chapter in waiting:
+                    kept.append(folder)
                 failed.add(chapter)
                 continue
         except (OSError, ValueError) as error:

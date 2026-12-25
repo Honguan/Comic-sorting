@@ -6,13 +6,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from comic_core import clear_work_folders, create_cbz, delete_manga_folder, export_chapter, load_json, save_json, validate_cbz
+from comic_core import clear_work_folders, create_cbz, delete_manga_folder, export_chapter, load_json, missing_pages, save_json, validate_cbz
 
 if os.name == "nt":
     from _winapi import CreateJunction
 
 
 class LibraryScanTests(unittest.TestCase):
+    def test_missing_pages_only_judges_plain_page_numbers(self):
+        for names, expected in (('01 02 04', [3]), ('02 03', [1]), ('00 01 02', []), ('', []),
+                                ('cover 01 03', []), ('1700000000 1700000009', [])):
+            self.assertEqual(missing_pages([Path(name + '.jpg') for name in names.split()]), expected, names)
+
     def test_scan_reuses_directory_entries_and_preserves_metadata(self):
         from collections import Counter
         from comic_core import scan_folder_data, folder_size, updated_at, image_files

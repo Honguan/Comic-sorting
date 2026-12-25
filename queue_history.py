@@ -8,7 +8,8 @@ import tkinter as tk
 from tkinter import font as tkfont, messagebox, ttk
 
 from queue_worker import BT_STAGES
-from queue_errors import error_details, error_info
+from queue_errors import error_details, error_info, error_text
+from ui_interactions import show_text
 from ui_theme import autohide, px
 
 def elapsed_text(seconds):
@@ -144,6 +145,7 @@ class HistoryWindow(tk.Toplevel):
         self.details.columnconfigure(0, weight=1)
         self.detail_tables = {'basic': table}
         self.tree.bind('<<TreeviewSelect>>', lambda _event: self.show_details())
+        self.tree.bind('<Double-1>', self.show_error)
         self.tree.bind('<<TreeviewOpen>>', lambda _event: self.load_children(self.tree.focus()))
         self.refresh()
 
@@ -257,6 +259,15 @@ class HistoryWindow(tk.Toplevel):
                 self.statuses[job['status']], '', elapsed_text(job.get('elapsed_seconds')),
                 error_info(job['status'], job.get('error', ''))[1]))
             self.records[child] = record, job
+
+    def show_error(self, event):
+        """Double-click on a chapter: its original error in a window."""
+        record, job = self.records.get(self.tree.identify_row(event.y), (None, None))
+        if job is None or self.tree.identify_region(event.x, event.y) not in ('tree', 'cell'):
+            return
+        show_text(self, "工作詳情", error_text(
+            f"{job['path']}\n{self.actions[job['action']]} / {self.statuses[job['status']]}", job['status'], job.get('error', '')))
+        return 'break'
 
     def show_details(self):
         table = self.detail_tables['basic']

@@ -136,6 +136,12 @@ def error_summary(status: str, error: str) -> str:
     return reason
 
 
+def error_text(heading: str, status: str, error: str) -> str:
+    """Text of the details window: heading, classified reason, then the redacted original message."""
+    raw = redact(str(error)).strip()
+    return "\n\n".join(filter(None, (heading, error_info(status, error)[1], raw and "原始訊息：\n" + raw)))
+
+
 def error_details(status: str, error: str) -> str:
     code, reason = error_info(status, error)
     return reason if code else redact(str(error))

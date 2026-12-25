@@ -13,16 +13,16 @@ import subprocess
 import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
-from ui_interactions import bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text
+from ui_interactions import bind_search_shortcuts, bind_table_shortcuts, copy_manga_names, details_text, show_text
 
 from queue_worker import BT_STAGES, Job, translator_command
 from queue_parallel import run_queue
 from app_logging import logger, log_path, redact
 from ui_theme import SEARCH_DELAY, TreeTooltip, WidgetTooltip, autohide, px, restart_after
 from comic_core import (FOLDER_KINDS, folder_kind, image_files, image_count, load_export_state,
-                        save_export_state)
+                        missing_pages, save_export_state)
 from queue_history import HistoryWindow, elapsed_text, save_run
-from queue_errors import error_info, error_summary
+from queue_errors import error_info, error_summary, error_text
 from ntfy_notifications import NtfyNotifications
 from queue_start_dialog import QueueStartDialog
 from queue_schedule import QueueSchedule
@@ -718,8 +718,8 @@ class TranslationQueue(CodexAccountsPanel):
         job = next((job for job in jobs if len(selection) == 1 and str(id(job)) == item), None)
         if job:
             pages = " · {0}".format(self.selection_page_count([job])) if job.action == "translate" else ""
-            lines = (f"{job.path.name} · {STATUSES[job.status]}", f"動作：{ACTIONS[job.action]}{pages}",
-                     error_summary(job.status, job.error), str(job.path))
+            lines = (f"{job.path.name} · {STATUSES[job.status]}", error_summary(job.status, job.error),
+                     f"動作：{ACTIONS[job.action]}{pages}", str(job.path))
         else:
             paths = {job.path for job in jobs}
             series = len({path.parent for path in paths})
@@ -1028,7 +1028,7 @@ class TranslationQueue(CodexAccountsPanel):
         # Read once: the 6 MB export record took 60 ms a chapter when each chapter read it again.
         state = load_export_state(komga) if action is None and str(komga).strip() else {}
         jobs = {(job.path, job.action): job for job in self.jobs}
-        added = set()
+        added, gaps = set(), []
         for path in paths:
             path = Path(path).resolve()
             job_action = action_for(path, komga, path in picked, state) if action is None else action
@@ -1041,6 +1041,9 @@ class TranslationQueue(CodexAccountsPanel):
                 existing = jobs[path, job_action] = Job(path, job_action)
                 self.jobs.append(existing)
             affected.append(str(id(existing)))
+            if job_action == "translate" and (missing := missing_pages(image_files(path))):
+                gaps.append("{0} / {1}：第 {2} 頁{3}".format(path.parent.name, path.name,
+                                                          "、".join(map(str, missing[:5])), "…" if len(missing) > 5 else ""))
         if added:
             self.count_generation += 1
             self.count_cache = {key: value for key, value in self.count_cache.items() if key not in added}
@@ -1053,6 +1056,10 @@ class TranslationQueue(CodexAccountsPanel):
             self.label.set("已加入 {0} 項".format(len(set(affected))))
         self.update_controls()
         self.app.save_settings()
+        if gaps:
+            logger.warning("missing_pages chapters=%s", gaps)
+            messagebox.showwarning("可能缺頁", "{0} 章的頁碼不連續，可能是下載漏頁。已照常加入佇列；請先確認，或移除後重新下載：\n\n{1}{2}".format(
+                len(gaps), "\n".join(gaps[:10]), "\n…其餘見紀錄" if len(gaps) > 10 else ""))
 
     def add_selected(self):
         if not self.app.source_is_current():
@@ -1061,7 +1068,27 @@ class TranslationQueue(CodexAccountsPanel):
         if not paths:
             messagebox.showinfo("主佇列", "請先選擇父系列或章節")
             return
-        self.add_paths(paths, picked=self.app.selected_chapters(series=False))
+        picked = self.app.selected_chapters(series=False)
+        exported = set() if self.running or self.app.manga_busy or len(picked) < 2 else self.exported_only(picked)
+        if exported:
+            again = messagebox.askyesnocancel(
+                "已匯出的章節", "選取的章節中有 {0} 章已匯出。\n\n是：重新翻譯這些章節\n否：略過，只加入其餘章節".format(len(exported)),
+                default="no")
+            if again is None:
+                return
+            if not again:
+                paths = [path for path in paths if path not in exported]
+                if not paths:
+                    self.label.set("已略過 {0} 章已匯出的章節".format(len(exported)))
+                    return
+        self.add_paths(paths, picked=picked)
+
+    def exported_only(self, paths):
+        """Chapters already in Komga whose result is gone: picking one means translating it again."""
+        komga = self.app.komga_path.get()
+        state = load_export_state(komga) if str(komga).strip() else {}
+        return {path for path in paths if action_for(path, komga, state=state) == "export"
+                and action_for(path, komga, picked=True) == "translate"}
 
     def add_directory(self):
         path = filedialog.askdirectory()
@@ -1303,8 +1330,8 @@ class TranslationQueue(CodexAccountsPanel):
         for job in self.jobs:
             if str(id(job)) in selected:
                 status = "前處理完成／待翻譯" if job.status == "prepared" else STATUSES[job.status]
-                messagebox.showinfo("工作詳情", f"{job.path}\n{ACTIONS[job.action]} / {status}\n\n{error_summary(job.status, job.error)}")
-                break
+                return show_text(self.app.root, "工作詳情", error_text(
+                    f"{job.path}\n{ACTIONS[job.action]} / {status}", job.status, job.error))
 
     def confirm_cleanup(self):
         if self.workflow_mode() == "prepare":

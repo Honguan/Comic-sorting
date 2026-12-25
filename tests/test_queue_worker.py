@@ -11,7 +11,7 @@ from unittest import mock
 from fake_bt import save_results, translating
 from comic_core import PREPARED_MARKER, export_chapter, output_path_for, save_json
 from queue_errors import error_info
-from queue_worker import BT_STAGES, Job, action_for, parse_bt_progress, run_jobs, run_translation
+from queue_worker import BT_STAGES, STALL_TEXT, Job, action_for, parse_bt_progress, run_jobs, run_translation
 from queue_markers import TRANSLATED, mark_prepared
 
 
@@ -662,10 +662,12 @@ class QueueWorkerTests(unittest.TestCase):
     def test_translator_crash_is_retried_once(self):
         crash = RuntimeError('BallonsTranslator 未成功完成（exit=3221226505）；請查看其 logs')
         other = RuntimeError('BallonsTranslator 未成功完成（exit=1）；請查看其 logs')
+        stall = RuntimeError(STALL_TEXT.format(5))
         for effects, calls, status in (([crash, None], 2, 'done'), ([crash, crash], 2, 'failed'),
+                                       ([stall, None], 2, 'done'), ([stall, stall], 2, 'failed'),
                                        ([other, None], 1, 'failed')):
             with self.subTest(effects=effects):
-                chapter = self.chapter(f'Chapter {len(effects)}{calls}{status}')
+                chapter = self.chapter(f'Chapter {effects.count(None)}{calls}{status}{effects[0] is stall}')
                 events, outcomes = [], iter(effects)
 
                 def run(*_args, chapter, **_kwargs):

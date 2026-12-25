@@ -828,7 +828,10 @@ class FileAggregatorApp:
     def cleanup_worker(self, root, output, include_result=False, remove_series=False):
         try:
             logger.info("cleanup_start path=%s result=%s series=%s", root, include_result, remove_series)
-            folders, removed, errors = clear_work_folders(root, output, include_result)
+            kept = []
+            folders, removed, errors = clear_work_folders(root, output, include_result, kept)
+            folders -= len(kept)
+            chapters_kept = len({folder.parent for folder in kept})
             series_removed = series_kept = 0
             for series in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) if remove_series else ():
                 try:
@@ -838,8 +841,9 @@ class FileAggregatorApp:
                 except Exception as error:
                     series_kept += 1
                     logger.info("series_kept path=%s reason=%s", series, redact(str(error)))
-            logger.info("cleanup_end path=%s result=%s series_removed=%s", root, (folders, removed, errors), series_removed)
-            self.events.put(("cleanup_done", (folders, removed + series_removed, errors), series_removed, series_kept))
+            logger.info("cleanup_end path=%s result=%s series_removed=%s chapters_kept=%s",
+                        root, (folders, removed, errors), series_removed, chapters_kept)
+            self.events.put(("cleanup_done", (folders, removed + series_removed, errors), series_removed, series_kept, chapters_kept))
         except Exception as error:
             logger.exception("cleanup_failed path=%s", root)
             self.events.put(("cleanup_error", error))
@@ -878,18 +882,23 @@ class FileAggregatorApp:
                 touched = {event[1] if event[1] in self.series_groups else event[1].parent}
             elif event[0] == "cleanup_done":
                 _, (folders, removed, errors), *series = event
-                series_removed, series_kept = series if series else (0, 0)
+                series_removed, series_kept, chapters_kept = series if series else (0, 0, 0)
                 summary = "已清理 {0} 個資料夾、移除 {1} 個項目".format(folders, removed)
                 if series_removed:
                     summary += "\n" + "已將 {0} 部完成的作品移至資源回收筒".format(series_removed)
                 if series_kept:
                     summary += "\n" + "保留 {0} 部未完成的作品；原因見紀錄：{1}".format(series_kept, log_path())
+                if chapters_kept:
+                    summary += "\n" + "保留 {0} 章尚未匯出的前處理資料".format(chapters_kept)
+                shown = "\n".join(errors[:10])
+                if len(errors) > 10:
+                    shown += "\n…共 {0} 個錯誤；完整清單見紀錄：{1}".format(len(errors), log_path())
                 self.hide_scan_progress()
                 self.scan_status_text.set(summary)
                 self.notify_operation("清理完成（含錯誤）" if errors else "清理完成",
-                                      self.base_path.get() + "\n" + summary + "\n" + "\n".join(errors), bool(errors))
+                                      self.base_path.get() + "\n" + summary + "\n" + shown, bool(errors))
                 if errors:
-                    messagebox.showerror("清理完成（含錯誤）", summary + "\n\n" + "\n".join(errors))
+                    messagebox.showerror("清理完成（含錯誤）", summary + "\n\n" + shown)
                 else:
                     messagebox.showinfo("清理完成", summary)
                 done = True

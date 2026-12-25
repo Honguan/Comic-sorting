@@ -1,5 +1,5 @@
 """Selection details and keyboard actions scoped to the focused widget."""
-from tkinter import Canvas, Text, ttk
+from tkinter import Canvas, StringVar, Text, Toplevel, ttk
 from ui_theme import px
 
 
@@ -32,6 +32,28 @@ def details_text(parent, variable, **grid):
     variable.trace_add('write', refresh)
     refresh()
     return frame, text
+
+
+def show_text(parent, title, content):
+    """Open a resizable window with read-only text and a copy button; does not block the caller."""
+    window = Toplevel(parent)
+    window.title(title)
+    window.geometry(f"{px(720)}x{px(420)}")
+    window.rowconfigure(0, weight=1)
+    window.columnconfigure(0, weight=1)
+    window.content = StringVar(window, content)
+    _frame, text = details_text(window, window.content, row=0, column=0, sticky='nsew', padx=px(8), pady=px(8))
+    def copy():
+        window.clipboard_clear()
+        window.clipboard_append(content)
+    buttons = ttk.Frame(window, padding=px(8, 0, 8, 8))
+    buttons.grid(row=1, column=0, sticky='ew')
+    ttk.Button(buttons, text="關閉", command=window.destroy).pack(side='right')
+    window.copy_button = ttk.Button(buttons, text="複製全部", command=copy)
+    window.copy_button.pack(side='right', padx=px(6))
+    window.bind('<Escape>', lambda _event: window.destroy())
+    text.focus_set()
+    return window
 
 
 def wrap_to_width(label):

@@ -210,8 +210,8 @@ class SeriesCleanupTests(unittest.TestCase):
         (extra / 'cover.png').write_bytes(b'cover')
         app = SimpleNamespace(events=queue.Queue())
         comic.FileAggregatorApp.cleanup_worker(app, self.mangas, self.output, False, True)
-        _, (_folders, removed, errors), series_removed, series_kept = app.events.get_nowait()
-        self.assertEqual((series_removed, series_kept, errors), (1, 2, []))
+        _, (_folders, removed, errors), series_removed, series_kept, chapters_kept = app.events.get_nowait()
+        self.assertEqual((series_removed, series_kept, chapters_kept, errors), (1, 2, 0, []))
         self.assertEqual(self.recycled, ['Series'])
         self.assertTrue(other.is_dir() and extra.is_dir())
         with self.assertRaisesRegex(ValueError, 'Extra'):

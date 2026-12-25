@@ -229,6 +229,7 @@ class WorkflowTests(SharedTkTestCase):
         cases = [
             (('cleanup_done', (2, 3, [])), 'done'),
             (('cleanup_done', (2, 3, ['cleanup denied'])), 'failed'),
+            (('cleanup_done', (2, 3, []), 0, 0, 3000), 'done'),
             (('cleanup_error', RuntimeError('cleanup denied')), 'failed'),
         ]
         for event, expected in cases:
@@ -1102,6 +1103,61 @@ class WorkflowTests(SharedTkTestCase):
         self.assertEqual(sorted(job.path for job in q.jobs), sorted(paths))
         self.assertEqual(q.context_menu.entrycget(1, "label"), "重試")
 
+    def test_long_cleanup_errors_are_shortened(self):
+        with mock.patch.object(self.app.translation_queue.notifications, 'send') as send, \
+                mock.patch.object(self.app, 'load_folders'), mock.patch.object(comic.messagebox, 'showerror') as shown:
+            self.app.events.put(('cleanup_done', (0, 0, [f'error {i}' for i in range(500)]), 0, 0, 7))
+            self.app.poll_events()
+        for text in (shown.call_args.args[1], str(send.call_args)):
+            self.assertIn('error 9', text)
+            self.assertNotIn('error 10', text)
+            self.assertIn('500', text)
+            self.assertIn('保留 7 章', text)
+
+    def test_adding_chapters_with_page_gaps_warns_and_still_queues_them(self):
+        q = self.app.translation_queue
+        gap, whole = self.chapter('Chapter 1'), self.chapter('Chapter 2')
+        for path, pages in ((gap, '1 2 4'), (whole, '1 2 3')):
+            (path / 'result/1.png').unlink()
+            for page in pages.split():
+                (path / f'0{page}.png').write_bytes(b'source')
+        with mock.patch('translation_queue.messagebox.showwarning') as warning:
+            q.add_paths([whole])
+            warning.assert_not_called()
+            q.add_paths([gap, whole])
+        warning.assert_called_once()
+        self.assertIn('Chapter 1：第 3 頁', warning.call_args.args[1])
+        self.assertNotIn('Chapter 2', warning.call_args.args[1])
+        self.assertEqual({job.path for job in q.jobs}, {gap, whole})
+
+    def test_multi_selection_asks_before_translating_exported_chapters_again(self):
+        from comic_core import export_chapter, save_json, clear_work_folders
+        q, output = self.app.translation_queue, self.folder / 'Komga'
+        self.app.komga_path.set(str(output))
+        fresh, exported = self.chapter('Chapter 1'), self.chapter('Chapter 2')
+        for path in (fresh, exported):
+            (path / '1.png').write_bytes(b'source')
+        (fresh / 'result/1.png').unlink()
+        state = {}
+        export_chapter(exported.parent, exported, output, state)
+        save_json(output / '.comic-sorting-state.json', state)
+        clear_work_folders(exported, output, include_result=True)
+        for selection, answer, expected in (
+                ([fresh, exported], False, [(fresh, 'translate')]),
+                ([fresh, exported], True, [(fresh, 'translate'), (exported, 'translate')]),
+                ([fresh, exported], None, []),
+                ([exported], AssertionError, [(exported, 'translate')])):
+            with self.subTest(selection=selection, answer=answer), \
+                    mock.patch.object(self.app, 'source_is_current', return_value=True), \
+                    mock.patch.object(self.app, 'selected_chapters', return_value=selection), \
+                    mock.patch('translation_queue.messagebox.askyesnocancel', side_effect=[answer]) as ask:
+                q.jobs.clear()
+                q.add_selected()
+                self.assertEqual([(job.path, job.action) for job in q.jobs], expected)
+                self.assertEqual(ask.call_count, int(len(selection) > 1))
+                if ask.called:
+                    self.assertEqual(ask.call_args.kwargs['default'], 'no')
+
     def test_added_chapters_translate_only_when_not_translated_or_exported(self):
         from comic_core import export_chapter, save_json, clear_work_folders
         from queue_worker import action_for
@@ -1600,7 +1656,7 @@ class WorkflowTests(SharedTkTestCase):
             self.assertTrue(all(q.tree.column(c, "width") >= 40 for c in q.tree["displaycolumns"]))
         self.assertIn("error_reason", q.tree["displaycolumns"])
         self.assertTrue(q.selection_details.get().splitlines()[0].startswith(path.name))
-        self.assertIn("滿載", q.selection_details.get().splitlines()[2])
+        self.assertIn("滿載", q.selection_details.get().splitlines()[1])
         self.assertIn(str(path), q.selection_details.get())
         self.assertIn('滿載', q.selection_details.get())
         self.assertNotIn('LLM_CAPACITY', q.selection_details.get())
@@ -1859,10 +1915,15 @@ class WorkflowTests(SharedTkTestCase):
         self.assertNotIn('error_code', q.tree['columns'])
         self.assertIn('滿載', q.tree.set(item, 'error_reason'))
         q.tree.selection_set(item)
-        with mock.patch('translation_queue.messagebox.showinfo') as detail:
-            q.show_details()
-        self.assertNotIn('LLM_CAPACITY', detail.call_args.args[1])
-        self.assertNotIn(original, detail.call_args.args[1])
+        detail = q.show_details()
+        self.assertNotIn('LLM_CAPACITY', detail.content.get())
+        self.assertIn('滿載', detail.content.get())
+        self.assertIn(original, detail.content.get())
+        detail.copy_button.invoke()
+        self.assertEqual(self.root.clipboard_get(), detail.content.get())
+        detail.destroy()
+        q.update_selection_details()
+        self.assertIn('滿載', q.selection_details.get().splitlines()[1])
         q.open_history()
         history = q.history_window
         batch = history.tree.get_children()[0]
@@ -1871,6 +1932,11 @@ class WorkflowTests(SharedTkTestCase):
         self.assertIn('滿載', history.tree.set(folder, 'error_reason'))
         history.tree.selection_set(folder)
         history.show_details()
+        with mock.patch.object(history.tree, 'identify_row', return_value=folder), \
+                mock.patch.object(history.tree, 'identify_region', return_value='cell'), \
+                mock.patch('queue_history.show_text') as detail:
+            history.show_error(mock.Mock(x=1, y=1))
+        self.assertIn(original, detail.call_args.args[2])
         self.assertNotIn(original, detail_values(history))
         self.assertNotIn('LLM_CAPACITY', detail_values(history))
         # Existing persisted raw errors remain sufficient after restart.
