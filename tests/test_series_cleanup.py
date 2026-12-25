@@ -85,7 +85,7 @@ class SeriesCleanupTests(unittest.TestCase):
 
     def test_translation_result_points_at_komga_folder_after_cloud_copy_replaces_the_cbz(self):
         from queue_worker import complete_job
-        settings = dict(bt_export=True, gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+        settings = dict(bt_export=True, gcs_upload=dict(bucket='example-bucket', prefix='lib', delete=True))
         for keep_other in (True, False):
             with self.subTest(keep_other=keep_other):
                 chapter = self.chapters[0]
@@ -111,7 +111,7 @@ class SeriesCleanupTests(unittest.TestCase):
         (chapter / 'result').mkdir()
         (chapter / 'result/1.png').write_bytes(b'translated')
         settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True,
-                        gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+                        gcs_upload=dict(bucket='example-bucket', prefix='lib', delete=True))
         archive = self.output / 'Series' / 'Chapter 1.cbz'
         uploads = []
 
@@ -141,7 +141,7 @@ class SeriesCleanupTests(unittest.TestCase):
         import comic_core
         from queue_markers import TRANSLATED, mark_translated
         settings = dict(bt_export=True, bt_cleanup=True, bt_cleanup_result=True,
-                        gcs_upload=dict(bucket='manga-komga', prefix='lib', delete=True))
+                        gcs_upload=dict(bucket='example-bucket', prefix='lib', delete=True))
         real_clear, real_unlink = comic_core.clear_work_folders, Path.unlink
         archive = self.output / 'Series' / 'Chapter 1.cbz'
         chapter = self.chapters[0]

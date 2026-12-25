@@ -30,6 +30,8 @@ class Cancelled(Exception):
 
 def validate_settings(settings):
     bucket = str(settings.get('bucket', '')).strip()
+    if not bucket:
+        raise ValueError('請先填寫 Bucket 名稱')
     if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]', bucket) or '..' in bucket:
         raise ValueError('Bucket 名稱只能包含小寫英文字母、數字、點、底線或連字號')
     prefix = str(settings.get('prefix', '')).strip().strip('/')

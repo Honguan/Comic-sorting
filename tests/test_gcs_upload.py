@@ -33,7 +33,7 @@ class FakeGcs(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['Authorization'] == 'Bearer tok'
         url = urlsplit(self.path)
-        if url.path != '/storage/v1/b/manga-komga/o':
+        if url.path != '/storage/v1/b/example-bucket/o':
             return self.reply(404, b'{"error":{"message":"The specified bucket does not exist."}}')
         prefix = parse_qs(url.query).get('prefix', [''])[0]
         items = [dict(name=n, size=str(len(d)), md5Hash=md5(d)) for n, d in self.objects.items() if n.startswith(prefix)]
@@ -95,7 +95,7 @@ class GcsUploadTests(unittest.TestCase):
         self.files[rel] = data
 
     def run_upload(self, dry_run=False, delete=True, prefix=''):
-        config = validate_settings(dict(bucket='manga-komga', prefix=prefix, source=str(self.source), delete=delete))
+        config = validate_settings(dict(bucket='example-bucket', prefix=prefix, source=str(self.source), delete=delete))
         return run(config, self.client, dry_run, threading.Event(), lambda kind, *v: self.log.append((kind, *v)))
 
     def test_uploads_verified_files_deletes_them_and_keeps_recent_ones(self):
@@ -116,11 +116,11 @@ class GcsUploadTests(unittest.TestCase):
         for rel, expected in (('作品 A/第1話.cbz', 'image/cbz'),
                               ('作品 A/series.json', 'application/json')):
             path = self.source / rel
-            self.client.upload('manga-komga', rel, path, path.stat().st_size, threading.Event())
+            self.client.upload('example-bucket', rel, path, path.stat().st_size, threading.Event())
             self.assertEqual(FakeGcs.types[rel], expected)
 
     def test_selected_files_upload_alone_and_still_wait_when_recent(self):
-        config = validate_settings(dict(bucket='manga-komga', prefix='', source=str(self.source), delete=True))
+        config = validate_settings(dict(bucket='example-bucket', prefix='', source=str(self.source), delete=True))
         summary = run(config, self.client, False, threading.Event(), lambda kind, *v: self.log.append((kind, *v)),
                       only={'作品 B/第1話.cbz', '作品 B/第2話.cbz'})
         self.assertEqual((summary['total'], summary['uploaded'], summary['deleted'], summary['recent']), (1, 1, 1, 1))
@@ -147,7 +147,7 @@ class GcsUploadTests(unittest.TestCase):
         self.assertEqual((summary['failed'], summary['uploaded'], FakeGcs.drops), (0, 3, 0))
 
     def test_queue_upload_retries_dropped_connections_and_temporary_errors_only(self):
-        config = dict(bucket='manga-komga')
+        config = dict(bucket='example-bucket')
         path = self.source / '作品 A/第1話.cbz'
         with mock.patch('gcs_client.UPLOAD_RETRY_DELAYS', (0, 0)):
             FakeGcs.drops = 2
@@ -192,12 +192,14 @@ class GcsUploadTests(unittest.TestCase):
         self.assertEqual(len([p for p in self.source.rglob('*') if p.is_file()]), 6)
 
     def test_settings_validation(self):
-        for bucket, prefix in (('Manga', ''), ('manga-komga', '../x'), ('manga-komga', 'a\\b'), ('manga-komga', 'a//b')):
+        with self.assertRaisesRegex(ValueError, '請先填寫 Bucket 名稱'):
+            validate_settings(dict(bucket=' ', prefix='', source=str(self.source)))
+        for bucket, prefix in (('Manga', ''), ('example-bucket', '../x'), ('example-bucket', 'a\\b'), ('example-bucket', 'a//b')):
             with self.subTest(bucket=bucket, prefix=prefix), self.assertRaises(ValueError):
                 validate_settings(dict(bucket=bucket, prefix=prefix, source=str(self.source)))
         with self.assertRaises(ValueError):
-            validate_settings(dict(bucket='manga-komga', prefix='', source=str(self.source / 'none')))
-        self.assertEqual(validate_settings(dict(bucket='manga-komga', prefix='/a/b/', source=str(self.source)))['prefix'], 'a/b')
+            validate_settings(dict(bucket='example-bucket', prefix='', source=str(self.source / 'none')))
+        self.assertEqual(validate_settings(dict(bucket='example-bucket', prefix='/a/b/', source=str(self.source)))['prefix'], 'a/b')
 
 
 if __name__ == '__main__':

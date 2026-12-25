@@ -20,7 +20,7 @@ class GcsUploadPanel:
 
         source() returns the Komga output folder; save() persists all settings and returns success."""
         self.root, self.source, self.save_settings = root, source, save
-        self.bucket = tk.StringVar(value=settings.get('gcs_bucket', 'manga-komga'))
+        self.bucket = tk.StringVar(value=settings.get('gcs_bucket', ''))
         self.prefix = tk.StringVar(value=settings.get('gcs_prefix', ''))
         self.delete = tk.BooleanVar(value=settings.get('gcs_delete_after') is not False)
         self.auto = tk.BooleanVar(value=settings.get('gcs_auto_upload') is True)
